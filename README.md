@@ -49,7 +49,7 @@ irm https://githubusercontent.com | iex
 ```
 
 #### Вариант 2: Ручная установка
-1. Скачайте последний архив со страницы [Releases] [https://github.com](https://github.com/fordikus/Zapret-FK-CLI/releases).
+1. Скачайте последний архив со страницы [Releases](https://github.com/fordikus/Zapret-FK-CLI/releases).
 2. При необходимости откройте свойства архива и поставьте галочку **«Разблокировать»** (для 7-Zip / PeaZip не требуется).
 3. Распакуйте в путь **без кириллицы и пробелов** (например, `C:\Zapret-FK-CLI`).
 4. Запустите `ZapretFK.bat` от имени администратора.
