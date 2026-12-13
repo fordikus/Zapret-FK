@@ -1,14 +1,5 @@
 # ⚡ Zapret-FK-CLI
 
-![Windows](https://shields.io)
-![Engine](https://shields.io)
-![License](https://shields.io)
-![Latest release](https://shields.io)
-![GitHub stars](https://shields.io)
-![GitHub forks](https://shields.io)
-![Downloads](https://shields.io)
-![GitHub issues](https://shields.io)
-
 Консольная утилита для Windows 10/11 на базе гибридного ядра **bol-van (`winws2`)** и стратегий **Flowseal**: обход DPI, гибкие фильтры для игр, автообновление с обоих апстримов, контроль конфликтов и встроенный **Telegram MTProto WebSocket-прокси**.
 
 <!-- Загрузи скриншот главного меню в папку assets/banner.png -->
