@@ -2,7 +2,6 @@
 
 Консольная утилита для Windows 10/11 на базе гибридного ядра **bol-van (`winws2`)** и стратегий **Flowseal**: обход DPI, гибкие фильтры для игр, автообновление с обоих апстримов, контроль конфликтов и встроенный **Telegram MTProto WebSocket-прокси**.
 
-<!-- Загрузи скриншот главного меню в папку assets/banner.png -->
 <img width="979" height="511" alt="image" src="https://github.com/user-attachments/assets/963d2077-df3b-4927-aca0-cbfabdc095a9" />
 
 
@@ -70,9 +69,6 @@ irm https://githubusercontent.com | iex
 | **Telegram Proxy** | Запуск и контроль локального MTProto WebSocket-прокси |
 | **DNS / Hosts** | Обновление системного `hosts` и редактирование пользовательских списков |
 | **Обновления** | Синхронизация ядра `bol-van` и стратегий `Flowseal` до актуальных версий |
-
-<!-- Загрузи скриншот меню в assets/menu.png -->
-![Меню Zapret-FK](assets/menu.png)
 
 ---
 
