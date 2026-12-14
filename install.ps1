@@ -16,10 +16,10 @@ function Install-Zapret-FK {
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
     $repo = 'fordikus/Zapret-FK'
-    $headers = @{ 'User-Agent' = 'RouteUtility-FK-CLI-Installer/1.0' }
+    $headers = @{ 'User-Agent' = 'Zapret-FK-Installer/1.0' }
 
     Write-Host ''
-    Write-Host '  RouteUtility-FK CLI Installer' -ForegroundColor Cyan
+    Write-Host '  Zapret-FK Installer' -ForegroundColor Cyan
     Write-Host '  ----------------------------------------' -ForegroundColor DarkGray
 
     $tag = $null
@@ -48,7 +48,7 @@ function Install-Zapret-FK {
         $resp = $null
         try {
             $latestReq = [System.Net.HttpWebRequest]::Create("https://github.com/$repo/releases/latest")
-            $latestReq.UserAgent = 'RouteUtility-FK-CLI-Installer/1.0'
+            $latestReq.UserAgent = 'Zapret-FK-Installer/1.0'
             $latestReq.AllowAutoRedirect = $true
             $latestReq.Timeout = 15000
             $resp = $latestReq.GetResponse()
