@@ -1,10 +1,10 @@
 <#
 .SYNOPSIS
-    Downloads and installs the latest release of RouteUtility-FK CLI for Windows.
+    Downloads and installs the latest release of Zapret-FK for Windows.
 .EXAMPLE
-    irm https://raw.githubusercontent.com/fordikus/RouteUtility-FK-CLI/main/install.ps1 | iex
+    irm https://raw.githubusercontent.com/fordikus/Zapret-FK/refs/heads/main/install.ps1 | iex
 #>
-function Install-RouteUtilityCli {
+function Install-Zapret-FK {
     [CmdletBinding()]
     param(
         [string]$InstallDir = '',
@@ -177,4 +177,4 @@ function Install-RouteUtilityCli {
     }
 }
 
-Install-RouteUtilityCli
+Install-Zapret-FK
