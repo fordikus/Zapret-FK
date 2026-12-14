@@ -15,7 +15,7 @@ function Install-RouteUtilityCli {
     $ErrorActionPreference = 'Stop'
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-    $repo = 'fordikus/RouteUtility-FK-CLI'
+    $repo = 'fordikus/Zapret-FK'
     $headers = @{ 'User-Agent' = 'RouteUtility-FK-CLI-Installer/1.0' }
 
     Write-Host ''
