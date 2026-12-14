@@ -37,7 +37,7 @@
 #### Вариант 1: Быстрая установка через PowerShell (рекомендуется)
 Откройте **PowerShell от имени администратора** и выполните:
 ```powershell
-irm https://githubusercontent.com | iex
+irm https://raw.githubusercontent.com/fordikus/Zapret-FK/refs/heads/main/install.ps1 | iex
 ```
 
 #### Вариант 2: Ручная установка
