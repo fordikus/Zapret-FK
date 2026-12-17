@@ -12,42 +12,42 @@ public static class SplashScreen
 {
     public static void Play(CliConfig cfg, bool isOpen = false)
     {
-        if (Console.IsOutputRedirected || Console.IsInputRedirected) return;
+        if (!cfg.ShowAnimations || !Ansi.SupportsAnsi || Console.IsOutputRedirected || Console.IsInputRedirected)
+        {
+            return;
+        }
 
-        string fullTitle = $"ZAPRET FK CLI {UpdatesService.CurrentAppVersion.TrimStart('v', 'V')}";
-        string[] steps =
-        [
-            "Инициализация...",
-            $"Стратегия: {cfg.ActiveStrategy}",
-            "Готово"
-        ];
-        string[] spinners = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+        bool isEn = string.Equals(cfg.Language, "en", StringComparison.OrdinalIgnoreCase);
+        string fullTitle = $"ZapretFK {UpdatesService.CurrentAppVersion.TrimStart('v', 'V')}";
+        string[] steps = isEn
+            ? ["Initializing...", $"Strategy: {cfg.ActiveStrategy}", "Ready"]
+            : ["Инициализация...", $"Стратегия: {cfg.ActiveStrategy}", "Готово"];
+        string[] spinners = Ansi.Spinners;
 
-        try { Console.CursorVisible = false; } catch { }
-        Console.Write(Ansi.ClearScreen);
-        // Allow newly spawned Windows Terminal window to finish initial paint before animating
-        Thread.Sleep(70);
+        Ansi.SetCursorVisibleSafe(false);
+        Console.Write(Ansi.ClearScreen + Ansi.HideCursor);
+        Thread.Sleep(25);
 
         try
         {
-            const int totalFrames = 38;
+            const int totalFrames = 22;
             for (int tick = 0; tick < totalFrames; tick++)
             {
-                double progress = tick * 0.62;
-                int shimmer = tick >= 26 ? (tick - 26) : -1;
+                double progress = tick * 1.08;
+                int shimmer = tick >= 15 ? (tick - 15) : -1;
                 string[] logo = PixelLogo.RenderDropLines(progress, shimmer, isOpen);
 
-                int revealLen = Math.Min(fullTitle.Length, (int)Math.Floor(tick * 0.85));
+                int revealLen = Math.Min(fullTitle.Length, (int)Math.Floor(tick * 1.25));
                 string titleShown = fullTitle[..revealLen];
 
-                int ruleLen = Math.Min(64, Math.Max(4, (int)Math.Round((tick / 30.0) * 64.0)));
-                string statusLine = tick < 13 ? steps[0] : (tick < 28 ? steps[1] : steps[2]);
+                int ruleLen = Math.Min(64, Math.Max(4, (int)Math.Round((tick / 18.0) * 64.0)));
+                string statusLine = tick < 8 ? steps[0] : (tick < 16 ? steps[1] : steps[2]);
                 string spinner = spinners[(tick / 2) % spinners.Length];
 
-                var sb = new StringBuilder("\x1b[?2026h");
+                var sb = new StringBuilder(Ansi.SyncStart);
                 sb.Append(Ansi.Home);
                 sb.AppendLine(Ansi.ClearLine);
-                sb.AppendLine($"   {logo[0]}     {Ansi.Accent}{Ansi.Bold}{titleShown}{Ansi.Reset}{Ansi.ClearLine}");
+                sb.AppendLine($"   {logo[0]}     {Ansi.Text}{Ansi.Bold}{titleShown}{Ansi.Reset}{Ansi.ClearLine}");
                 sb.AppendLine($"   {logo[1]}{Ansi.ClearLine}");
                 sb.AppendLine($"   {logo[2]}{Ansi.ClearLine}");
                 sb.AppendLine($"   {logo[3]}     {Ansi.Muted}{cfg.ActiveStrategy}{Ansi.Reset}{Ansi.ClearLine}");
@@ -55,7 +55,7 @@ public static class SplashScreen
                 sb.AppendLine($"   {logo[5]}{Ansi.ClearLine}");
                 sb.AppendLine(Ansi.ClearLine);
                 sb.AppendLine($"  {Ansi.Line}{new string('─', ruleLen)}{Ansi.Reset}{Ansi.ClearLine}");
-                sb.Append("\x1b[?2026l");
+                sb.Append(Ansi.HideCursor).Append(Ansi.SyncEnd);
 
                 Console.Write(sb.ToString());
 
@@ -65,13 +65,13 @@ public static class SplashScreen
                     break;
                 }
 
-                Thread.Sleep(24);
+                Thread.Sleep(18);
             }
         }
         finally
         {
             Console.Write(Ansi.Reset);
-            try { Console.CursorVisible = true; } catch { }
+            Ansi.SetCursorVisibleSafe(false);
         }
     }
 }

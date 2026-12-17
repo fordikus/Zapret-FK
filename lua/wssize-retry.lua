@@ -1,5 +1,5 @@
 local budgets, budget_count = {}, 0
-local reset_limit, reset_period, destination_limit = 8, 10, 256
+local reset_limit, reset_period, destination_limit = 32, 10, 512
 
 local function allow_reset(desync)
     local dis, now = desync.dis, os.time()

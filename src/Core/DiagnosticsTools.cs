@@ -16,7 +16,7 @@ using System.Threading.Tasks;
 
 namespace ZapretFK.Cli.Core;
 
-public enum LogLevel { Info, Success, Warning, Error }
+public enum LogLevel { Info, Success, Warning, Error, System }
 
 public readonly record struct DpiSuiteTarget(string Id, string Provider, string Country, string Host);
 
@@ -169,7 +169,8 @@ public static class DiagnosticsTools
         Task<ProtocolProbeResult> ytWeb13 = ProbeHeadWithClientAsync(tls13, new Uri("https://www.youtube.com/generate_204"), 3600, ct);
         Task<ProtocolProbeResult> ytShort = ProbeHeadWithClientAsync(std, new Uri("https://youtu.be"), 3600, ct);
         Task<ProtocolProbeResult> ytImg = ProbeGetPartialAsync(std, new Uri("https://i.ytimg.com/vi/dQw4w9WgXcQ/maxresdefault.jpg"), 24576, 4000, ct);
-        Task<ProtocolProbeResult> ytVid = ProbeHeadWithClientAsync(std, new Uri("https://redirector.googlevideo.com/report_mapping"), 3600, ct);
+        // GooglevideoWS (wssize_first_retry) intentionally resets the 1st uncached connection so ipcache learns hostname.
+        Task<ProtocolProbeResult> ytVid = ProbeHeadWithClientAsync(std, new Uri("https://redirector.googlevideo.com/report_mapping"), 3600, ct, retryOnceOnFailure: true);
 
         Task<bool> dpiSuiteTask = includeDpi16To20KbSuite
             ? ProbeDpi16To20KbSuiteAsync(std, tls12, tls13, ct)
@@ -299,7 +300,8 @@ public static class DiagnosticsTools
         HttpClient client,
         Uri uri,
         int timeoutMs,
-        CancellationToken ct)
+        CancellationToken ct,
+        bool retryOnceOnFailure = false)
     {
         var sw = Stopwatch.StartNew();
         try
@@ -315,6 +317,10 @@ public static class DiagnosticsTools
             sw.Stop();
             int code = (int)resp.StatusCode;
             return new ProtocolProbeResult(code is >= 200 and < 500, code, false, false, (int)Math.Max(1, sw.ElapsedMilliseconds));
+        }
+        catch (Exception) when (retryOnceOnFailure && !ct.IsCancellationRequested)
+        {
+            return await ProbeHeadWithClientAsync(client, uri, timeoutMs, ct, retryOnceOnFailure: false).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -501,7 +507,7 @@ public static class DiagnosticsTools
         {
             0x24, 0x1A, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
         };
-        foreach (string label in host.TrimEnd('.').Split('.'))
+        foreach (string label in host.TrimEnd('.').Split('.', StringSplitOptions.RemoveEmptyEntries))
         {
             byte[] bytes = System.Text.Encoding.ASCII.GetBytes(label);
             buf.Add((byte)bytes.Length);
@@ -574,6 +580,29 @@ public static class DiagnosticsTools
         catch
         {
             return null;
+        }
+    }
+
+    public static async Task<ProtocolProbeResult> ProbeEndpointQuickAsync(
+        string url,
+        int timeoutMs = 3000,
+        CancellationToken ct = default)
+    {
+        try
+        {
+            using var handler = new SocketsHttpHandler
+            {
+                UseProxy = false,
+                AllowAutoRedirect = false,
+                ConnectTimeout = TimeSpan.FromMilliseconds(Math.Min(timeoutMs, 2500))
+            };
+            using var client = new HttpClient(handler) { Timeout = TimeSpan.FromMilliseconds(timeoutMs) };
+            client.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", "ZapretFK");
+            return await ProbeHeadWithClientAsync(client, new Uri(url), timeoutMs, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            return new ProtocolProbeResult(false, null, IsSslHijackException(ex), false, 0);
         }
     }
 }

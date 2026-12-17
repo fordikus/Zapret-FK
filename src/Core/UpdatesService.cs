@@ -23,22 +23,38 @@ public readonly record struct UpdateCheckOutcome(
     string? AssetDownloadUrl = null,
     bool AssetIsZip = false);
 
+public readonly record struct WarpUpdateCheckOutcome(
+    bool Success,
+    bool HasUpdateOrMissing,
+    bool UsqueInstalled,
+    bool AmneziaInstalled,
+    UpdateCheckOutcome Usque,
+    UpdateCheckOutcome AmneziaWg,
+    string StatusText);
+
 /// <summary>
 /// GitHub release checker & auto-updater for Flowseal strategies/lists,
-/// winws/WinDivert core (bol-van/zapret), and Zapret FK CLI self-updates (fordikus130/Zapret-FK).
+/// winws/WinDivert core (bol-van/zapret), WARP engines (usque / AmneziaWG),
+/// and ZapretFK self-updates (fordikus/Zapret-FK).
 /// </summary>
 public static class UpdatesService
 {
-    public const string CurrentAppVersion = "v1.5.0";
+    public const string CurrentAppVersion = "v1.5.3";
     public const string DefaultFlowsealVersion = "v2.0.0";
     public const string DefaultCoreVersion = "v72.13";
-    public const string DefaultCore2Version = "v1.0.8";
+    public const string DefaultCore2Version = "v1.0.9";
     public const string DefaultTgProxyVersion = "v1.12.0";
-    public const string AppRepo = "fordikus/RouteUtility-FK-CLI";
+    public const string DefaultUsqueVersion = "v5.0.0";
+    public const string DefaultAmneziaWgVersion = "v3.1.0";
+    public const string AppRepo = "fordikus/Zapret-FK";
+    public const string LegacyAppRepo = "fordikus/Zapret-FK-CLI";
     private const string FlowsealRepo = "Flowseal/zapret-discord-youtube";
     private const string CoreRepo = "bol-van/zapret";
     private const string Core2Repo = "bol-van/zapret2";
     private const string TgProxyRepo = "Flowseal/tg-ws-proxy";
+    public const string UsqueRepo = "Diniboy1123/usque";
+    public const string AmneziaWgRepo = "amnezia-vpn/amneziawg-windows-client";
+    private const string WintunZipUrl = "https://www.wintun.net/builds/wintun-0.14.1.zip";
 
     private static readonly string[] FlowsealBatFiles =
     [
@@ -52,10 +68,12 @@ public static class UpdatesService
         "general (SIMPLE FAKE).bat", "general (SIMPLE FAKE ALT).bat", "general (SIMPLE FAKE ALT2).bat"
     ];
 
-    private static readonly HttpClient GitHubClient = CreateClient(useProxy: true);
-    private static readonly HttpClient DirectGitHubClient = CreateClient(useProxy: false);
+    private static readonly HttpClient GitHubClient = CreateClient(useProxy: true, TimeSpan.FromSeconds(12));
+    private static readonly HttpClient DirectGitHubClient = CreateClient(useProxy: false, TimeSpan.FromSeconds(12));
+    private static readonly HttpClient DownloadClient = CreateClient(useProxy: true, TimeSpan.FromMinutes(3));
+    private static readonly HttpClient DirectDownloadClient = CreateClient(useProxy: false, TimeSpan.FromMinutes(3));
 
-    private static HttpClient CreateClient(bool useProxy)
+    private static HttpClient CreateClient(bool useProxy, TimeSpan timeout)
     {
         var handler = new SocketsHttpHandler
         {
@@ -65,36 +83,37 @@ public static class UpdatesService
         };
         var client = new HttpClient(handler)
         {
-            Timeout = TimeSpan.FromSeconds(10)
+            Timeout = timeout
         };
-        client.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", "ZapretFK-CLI/1.5.0");
+        client.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", $"ZapretFK/{CurrentAppVersion.TrimStart('v', 'V')}");
         client.DefaultRequestHeaders.TryAddWithoutValidation("Accept", "application/vnd.github.v3+json");
         return client;
     }
 
-    public static async Task<UpdateCheckOutcome> CheckFlowsealAsync(string? installedVersion, CancellationToken ct = default)
+    public static async Task<UpdateCheckOutcome> CheckFlowsealAsync(string? installedVersion, CancellationToken ct = default, bool en = false)
     {
         string current = NormalizeVersionTag(installedVersion, DefaultFlowsealVersion);
         ReleaseMeta res = await FetchLatestReleaseAsync(FlowsealRepo, preferCliZip: false, ct).ConfigureAwait(false);
         if (!res.Ok || string.IsNullOrEmpty(res.Tag))
         {
             string errMsg = res.HttpStatus > 0
-                ? $"Не удалось проверить {FlowsealRepo} (HTTP {res.HttpStatus})"
-                : $"Не удалось проверить {FlowsealRepo} (проверьте сеть)";
+                ? (en ? $"Failed to check {FlowsealRepo} (HTTP {res.HttpStatus})" : $"Не удалось проверить {FlowsealRepo} (HTTP {res.HttpStatus})")
+                : (en ? $"Failed to check {FlowsealRepo} (check network)" : $"Не удалось проверить {FlowsealRepo} (проверьте сеть)");
             return new UpdateCheckOutcome(false, false, current, current, errMsg, res.ReleaseUrl);
         }
 
         bool newer = IsRemoteNewer(res.Tag, current);
         string text = newer
-            ? $"Доступно обновление {res.Tag} (текущая {current})"
-            : $"Установлена последняя версия ({res.Tag})";
+            ? (en ? $"Update available {res.Tag} (current {current})" : $"Доступно обновление {res.Tag} (текущая {current})")
+            : (en ? $"Latest version installed ({res.Tag})" : $"Установлена последняя версия ({res.Tag})");
         return new UpdateCheckOutcome(true, newer, current, res.Tag, text, res.ReleaseUrl);
     }
 
     public static async Task<UpdateCheckOutcome> CheckCoreAsync(
         string? installedCoreVersion,
         bool useV2Engine = false,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        bool en = false)
     {
         string repo = useV2Engine ? Core2Repo : CoreRepo;
         string defVer = useV2Engine ? DefaultCore2Version : DefaultCoreVersion;
@@ -103,55 +122,368 @@ public static class UpdatesService
         if (!res.Ok || string.IsNullOrEmpty(res.Tag))
         {
             string errMsg = res.HttpStatus > 0
-                ? $"Не удалось проверить {repo} (HTTP {res.HttpStatus})"
-                : $"Не удалось проверить {repo}";
+                ? (en ? $"Failed to check {repo} (HTTP {res.HttpStatus})" : $"Не удалось проверить {repo} (HTTP {res.HttpStatus})")
+                : (en ? $"Failed to check {repo}" : $"Не удалось проверить {repo}");
             return new UpdateCheckOutcome(false, false, current, current, errMsg, res.ReleaseUrl);
         }
 
         bool newer = IsRemoteNewer(res.Tag, current);
         string text = newer
-            ? $"Доступно обновление ядра {res.Tag} (текущая {current})"
-            : $"Установлена последняя версия ({res.Tag})";
+            ? (en ? $"Core update available {res.Tag} (current {current})" : $"Доступно обновление ядра {res.Tag} (текущая {current})")
+            : (en ? $"Latest version installed ({res.Tag})" : $"Установлена последняя версия ({res.Tag})");
         return new UpdateCheckOutcome(true, newer, current, res.Tag, text, res.ReleaseUrl, res.AssetUrl, res.AssetIsZip);
     }
 
-    public static async Task<UpdateCheckOutcome> CheckTgProxyAsync(string? installedVersion, CancellationToken ct = default)
+    public static async Task<UpdateCheckOutcome> CheckTgProxyAsync(string? installedVersion, CancellationToken ct = default, bool en = false)
     {
         string current = NormalizeVersionTag(installedVersion, DefaultTgProxyVersion);
         ReleaseMeta res = await FetchLatestReleaseAsync(TgProxyRepo, preferCliZip: false, ct).ConfigureAwait(false);
         if (!res.Ok || string.IsNullOrEmpty(res.Tag))
         {
             string errMsg = res.HttpStatus > 0
-                ? $"Не удалось проверить {TgProxyRepo} (HTTP {res.HttpStatus})"
-                : $"Не удалось проверить {TgProxyRepo}";
+                ? (en ? $"Failed to check {TgProxyRepo} (HTTP {res.HttpStatus})" : $"Не удалось проверить {TgProxyRepo} (HTTP {res.HttpStatus})")
+                : (en ? $"Failed to check {TgProxyRepo}" : $"Не удалось проверить {TgProxyRepo}");
             return new UpdateCheckOutcome(false, false, current, current, errMsg, res.ReleaseUrl);
         }
 
         bool newer = IsRemoteNewer(res.Tag, current);
         string text = newer
-            ? $"Доступно обновление протокола {res.Tag} (текущая {current})"
-            : $"Установлена последняя версия ({res.Tag})";
+            ? (en ? $"Protocol update available {res.Tag} (current {current})" : $"Доступно обновление протокола {res.Tag} (текущая {current})")
+            : (en ? $"Latest version installed ({res.Tag})" : $"Установлена последняя версия ({res.Tag})");
         return new UpdateCheckOutcome(true, newer, current, res.Tag, text, res.ReleaseUrl);
     }
 
-    public static async Task<UpdateCheckOutcome> CheckAppUpdateAsync(CancellationToken ct = default)
+    public static async Task<UpdateCheckOutcome> CheckAppUpdateAsync(CancellationToken ct = default, bool en = false)
     {
         ReleaseMeta res = await FetchLatestReleaseAsync(AppRepo, preferCliZip: true, ct).ConfigureAwait(false);
+        string checkedRepo = AppRepo;
+
+        if (!res.Ok || string.IsNullOrEmpty(res.Tag))
+        {
+            ReleaseMeta fallback = await FetchLatestReleaseAsync(LegacyAppRepo, preferCliZip: true, ct).ConfigureAwait(false);
+            if (fallback.Ok && !string.IsNullOrEmpty(fallback.Tag))
+            {
+                res = fallback;
+                checkedRepo = LegacyAppRepo;
+            }
+        }
+
         if (!res.Ok || string.IsNullOrEmpty(res.Tag))
         {
             string msg = res.HttpStatus == 404
-                ? $"Релизы в {AppRepo} не опубликованы (HTTP 404)"
+                ? (en ? $"No releases published in {AppRepo} (HTTP 404)" : $"Релизы в {AppRepo} не опубликованы (HTTP 404)")
                 : (res.HttpStatus > 0
-                    ? $"Ошибка проверки {AppRepo} (HTTP {res.HttpStatus})"
-                    : $"Не удалось связаться с {AppRepo}");
+                    ? (en ? $"Update check failed for {AppRepo} (HTTP {res.HttpStatus})" : $"Ошибка проверки {AppRepo} (HTTP {res.HttpStatus})")
+                    : (en ? $"Could not reach {AppRepo}" : $"Не удалось связаться с {AppRepo}"));
             return new UpdateCheckOutcome(false, false, CurrentAppVersion, CurrentAppVersion, msg, res.ReleaseUrl);
         }
 
         bool newer = IsRemoteNewer(res.Tag, CurrentAppVersion);
+        string displayVer = IsRemoteNewer(CurrentAppVersion, res.Tag) ? CurrentAppVersion : res.Tag;
         string text = newer
-            ? $"Доступна новая версия Zapret FK {res.Tag}"
-            : $"Установлена последняя версия ({res.Tag})";
+            ? (en ? $"New ZapretFK version available: {res.Tag}" : $"Доступна новая версия ZapretFK {res.Tag}")
+            : (en ? $"Latest version installed ({displayVer})" : $"Установлена последняя версия ({displayVer})");
+        _ = checkedRepo;
         return new UpdateCheckOutcome(true, newer, CurrentAppVersion, res.Tag, text, res.ReleaseUrl, res.AssetUrl, res.AssetIsZip);
+    }
+
+    public static async Task<UpdateCheckOutcome> CheckUsqueAsync(
+        string? installedVersion,
+        CancellationToken ct = default,
+        bool en = false)
+    {
+        bool installed = File.Exists(CliPaths.UsqueExePath);
+        string current = NormalizeVersionTag(installedVersion, DefaultUsqueVersion);
+        ReleaseMeta res = await FetchLatestReleaseAsync(UsqueRepo, preferCliZip: false, ct).ConfigureAwait(false);
+        if (!res.Ok || string.IsNullOrEmpty(res.Tag))
+        {
+            string errMsg = res.HttpStatus > 0
+                ? (en ? $"Failed to check {UsqueRepo} (HTTP {res.HttpStatus})" : $"Ошибка проверки {UsqueRepo} (HTTP {res.HttpStatus})")
+                : (en ? $"Failed to check {UsqueRepo}" : $"Не удалось проверить {UsqueRepo}");
+            return new UpdateCheckOutcome(false, false, current, current, errMsg, res.ReleaseUrl);
+        }
+
+        bool newer = !installed || IsRemoteNewer(res.Tag, current);
+        string text = !installed
+            ? (en ? $"usque not installed (latest {res.Tag})" : $"usque не установлен (последняя {res.Tag})")
+            : (newer
+                ? (en ? $"usque update available {res.Tag} (current {current})" : $"Доступно обновление usque {res.Tag} (текущая {current})")
+                : (en ? $"usque up to date ({res.Tag})" : $"usque актуален ({res.Tag})"));
+        return new UpdateCheckOutcome(true, newer, current, res.Tag, text, res.ReleaseUrl, res.AssetUrl, res.AssetIsZip);
+    }
+
+    public static async Task<UpdateCheckOutcome> CheckAmneziaWgAsync(
+        string? installedVersion,
+        CancellationToken ct = default,
+        bool en = false)
+    {
+        bool installed = File.Exists(CliPaths.AmneziaWgExePath);
+        string current = NormalizeVersionTag(installedVersion, DefaultAmneziaWgVersion);
+        ReleaseMeta res = await FetchLatestReleaseAsync(AmneziaWgRepo, preferCliZip: false, ct).ConfigureAwait(false);
+        if (!res.Ok || string.IsNullOrEmpty(res.Tag))
+        {
+            string errMsg = res.HttpStatus > 0
+                ? (en ? $"Failed to check {AmneziaWgRepo} (HTTP {res.HttpStatus})" : $"Ошибка проверки {AmneziaWgRepo} (HTTP {res.HttpStatus})")
+                : (en ? $"Failed to check {AmneziaWgRepo}" : $"Не удалось проверить {AmneziaWgRepo}");
+            return new UpdateCheckOutcome(false, false, current, current, errMsg, res.ReleaseUrl);
+        }
+
+        bool newer = !installed || IsRemoteNewer(res.Tag, current);
+        string text = !installed
+            ? (en ? $"AmneziaWG not installed (latest {res.Tag})" : $"AmneziaWG не установлен (последняя {res.Tag})")
+            : (newer
+                ? (en ? $"AmneziaWG update available {res.Tag} (current {current})" : $"Доступно обновление AmneziaWG {res.Tag} (текущая {current})")
+                : (en ? $"AmneziaWG up to date ({res.Tag})" : $"AmneziaWG актуален ({res.Tag})"));
+        return new UpdateCheckOutcome(true, newer, current, res.Tag, text, res.ReleaseUrl, res.AssetUrl, res.AssetIsZip);
+    }
+
+    public static async Task<WarpUpdateCheckOutcome> CheckWarpCombinedAsync(
+        CliConfig cfg,
+        CancellationToken ct = default,
+        bool en = false)
+    {
+        Task<UpdateCheckOutcome> usqueTask = CheckUsqueAsync(cfg.InstalledUsqueVersion, ct, en);
+        Task<UpdateCheckOutcome> awgTask = CheckAmneziaWgAsync(cfg.InstalledAmneziaWgVersion, ct, en);
+        await Task.WhenAll(usqueTask, awgTask).ConfigureAwait(false);
+
+        UpdateCheckOutcome u = usqueTask.Result;
+        UpdateCheckOutcome a = awgTask.Result;
+        bool uInstalled = File.Exists(CliPaths.UsqueExePath);
+        bool aInstalled = File.Exists(CliPaths.AmneziaWgExePath);
+        bool ok = u.Success || a.Success;
+        bool hasAction = (u.Success && (!uInstalled || u.HasUpdate)) ||
+                         (a.Success && (!aInstalled || a.HasUpdate));
+
+        string uPart = !u.Success
+            ? (en ? "CF usque: err" : "CF usque: ошибка")
+            : (!uInstalled
+                ? (en ? $"CF usque: not installed ({u.LatestVersion})" : $"CF usque: не уст. ({u.LatestVersion})")
+                : (u.HasUpdate ? $"CF usque: {u.CurrentVersion} -> {u.LatestVersion}" : $"CF usque {u.LatestVersion}"));
+
+        string aPart = !a.Success
+            ? (en ? "AmneziaWG: err" : "AmneziaWG: ошибка")
+            : (!aInstalled
+                ? (en ? $"AmneziaWG: not installed ({a.LatestVersion})" : $"AmneziaWG: не уст. ({a.LatestVersion})")
+                : (a.HasUpdate ? $"AmneziaWG: {a.CurrentVersion} -> {a.LatestVersion}" : $"AmneziaWG {a.LatestVersion}"));
+
+        string summary = hasAction
+            ? $"{uPart}  ·  {aPart}"
+            : (!ok
+                ? (en ? $"WARP check failed ({uPart}; {aPart})" : $"Ошибка проверки WARP ({uPart}; {aPart})")
+                : (en ? $"Latest installed ({uPart} · {aPart})" : $"Актуальны ({uPart} · {aPart})"));
+
+        return new WarpUpdateCheckOutcome(ok, hasAction, uInstalled, aInstalled, u, a, summary);
+    }
+
+    public static async Task<(bool Success, string? NewVersion, string Message)> InstallOrUpdateUsqueAsync(
+        CliConfig cfg,
+        Action<string, LogLevel>? log = null,
+        CancellationToken ct = default)
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"zfk_usque_{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}");
+        try
+        {
+            CliPaths.EnsureWarpDirectories();
+            ReleaseMeta rel = await FetchLatestReleaseAsync(UsqueRepo, preferCliZip: false, ct).ConfigureAwait(false);
+            if (!rel.Ok || string.IsNullOrWhiteSpace(rel.AssetUrl))
+            {
+                return (false, null, $"Не удалось получить релиз {UsqueRepo} с GitHub.");
+            }
+
+            string targetVer = NormalizeVersionTag(rel.Tag, DefaultUsqueVersion);
+            byte[] zipBytes = await DownloadBytesFollowingRedirectsAsync(rel.AssetUrl, ct).ConfigureAwait(false);
+            if (zipBytes.Length < 10_000)
+            {
+                return (false, null, $"Не удалось скачать архив {UsqueRepo}.");
+            }
+
+            Directory.CreateDirectory(tempDir);
+            string zipPath = Path.Combine(tempDir, "usque.zip");
+            await File.WriteAllBytesAsync(zipPath, zipBytes, ct).ConfigureAwait(false);
+            string extractDir = Path.Combine(tempDir, "ext");
+            ZipFile.ExtractToDirectory(zipPath, extractDir, overwriteFiles: true);
+
+            string? srcExe = Directory.GetFiles(extractDir, "usque.exe", SearchOption.AllDirectories).FirstOrDefault();
+            if (string.IsNullOrEmpty(srcExe))
+            {
+                return (false, null, "В архиве usque не найден usque.exe.");
+            }
+
+            await WarpManager.StopCloudflareWarpInternalAsync().ConfigureAwait(false);
+            File.Copy(srcExe, CliPaths.UsqueExePath, overwrite: true);
+
+            bool hasWintun = await EnsureWintunDllForUsqueAsync(tempDir, ct).ConfigureAwait(false);
+            cfg.InstalledUsqueVersion = targetVer;
+            cfg.Save();
+
+            string msg = hasWintun
+                ? $"Cloudflare WARP (usque {targetVer}) установлен."
+                : $"usque {targetVer} установлен (wintun.dll не загружен — проверьте сеть).";
+            log?.Invoke(msg, hasWintun ? LogLevel.Success : LogLevel.Warning);
+            return (true, targetVer, msg);
+        }
+        catch (Exception ex)
+        {
+            log?.Invoke($"Ошибка установки usque: {ex.Message}", LogLevel.Error);
+            return (false, null, ex.Message);
+        }
+        finally
+        {
+            try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
+
+    public static async Task<(bool Success, string? NewVersion, string Message)> InstallOrUpdateAmneziaWgAsync(
+        CliConfig cfg,
+        Action<string, LogLevel>? log = null,
+        CancellationToken ct = default)
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"zfk_awg_{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}");
+        try
+        {
+            CliPaths.EnsureWarpDirectories();
+            ReleaseMeta rel = await FetchLatestReleaseAsync(AmneziaWgRepo, preferCliZip: false, ct).ConfigureAwait(false);
+            if (!rel.Ok || string.IsNullOrWhiteSpace(rel.AssetUrl))
+            {
+                return (false, null, $"Не удалось получить релиз {AmneziaWgRepo} с GitHub.");
+            }
+
+            string targetVer = NormalizeVersionTag(rel.Tag, DefaultAmneziaWgVersion);
+            byte[] assetBytes = await DownloadBytesFollowingRedirectsAsync(rel.AssetUrl, ct).ConfigureAwait(false);
+            if (assetBytes.Length < 10_000)
+            {
+                return (false, null, $"Не удалось скачать пакет {AmneziaWgRepo}.");
+            }
+
+            Directory.CreateDirectory(tempDir);
+            string extractDir = Path.Combine(tempDir, "ext");
+            Directory.CreateDirectory(extractDir);
+
+            if (rel.AssetIsZip)
+            {
+                string zipPath = Path.Combine(tempDir, "amneziawg.zip");
+                await File.WriteAllBytesAsync(zipPath, assetBytes, ct).ConfigureAwait(false);
+                ZipFile.ExtractToDirectory(zipPath, extractDir, overwriteFiles: true);
+            }
+            else
+            {
+                string msiPath = Path.Combine(tempDir, "amneziawg.msi");
+                await File.WriteAllBytesAsync(msiPath, assetBytes, ct).ConfigureAwait(false);
+                CmdResult msiRes = await ProcessHelper.RunHiddenAsync(
+                    "msiexec.exe",
+                    $"/a \"{msiPath}\" /qn TARGETDIR=\"{extractDir}\"",
+                    60_000,
+                    ct: ct).ConfigureAwait(false);
+                if (!msiRes.Ok && Directory.GetFiles(extractDir, "amneziawg.exe", SearchOption.AllDirectories).Length == 0)
+                {
+                    return (false, null, $"Не удалось распаковать MSI AmneziaWG (код {msiRes.ExitCode}).");
+                }
+            }
+
+            string? srcExe = Directory.GetFiles(extractDir, "amneziawg.exe", SearchOption.AllDirectories).FirstOrDefault();
+            if (string.IsNullOrEmpty(srcExe))
+            {
+                return (false, null, "В пакете AmneziaWG не найден amneziawg.exe.");
+            }
+
+            string srcFolder = Path.GetDirectoryName(srcExe)!;
+            await WarpManager.StopAmneziaWgInternalAsync().ConfigureAwait(false);
+
+            foreach (string file in Directory.GetFiles(srcFolder, "*", SearchOption.TopDirectoryOnly))
+            {
+                string fileName = Path.GetFileName(file);
+                if (fileName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ||
+                    fileName.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
+                {
+                    File.Copy(file, Path.Combine(CliPaths.AmneziaWgDir, fileName), overwrite: true);
+                }
+            }
+
+            string awgWintun = Path.Combine(CliPaths.AmneziaWgDir, "wintun.dll");
+            string usqueWintun = Path.Combine(CliPaths.UsqueDir, "wintun.dll");
+            if (File.Exists(awgWintun) && !File.Exists(usqueWintun))
+            {
+                try { File.Copy(awgWintun, usqueWintun, overwrite: true); } catch { }
+            }
+
+            cfg.InstalledAmneziaWgVersion = targetVer;
+            cfg.Save();
+
+            string msg = $"AmneziaWG ({targetVer}) установлен.";
+            log?.Invoke(msg, LogLevel.Success);
+            return (true, targetVer, msg);
+        }
+        catch (Exception ex)
+        {
+            log?.Invoke($"Ошибка установки AmneziaWG: {ex.Message}", LogLevel.Error);
+            return (false, null, ex.Message);
+        }
+        finally
+        {
+            try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
+
+    public static async Task<(bool Success, string Message)> UpdateWarpComponentsAsync(
+        CliConfig cfg,
+        WarpUpdateCheckOutcome? currentCheck,
+        Action<string, LogLevel>? log = null,
+        CancellationToken ct = default)
+    {
+        bool needUsque = !File.Exists(CliPaths.UsqueExePath) || currentCheck?.Usque.HasUpdate == true;
+        bool needAwg = !File.Exists(CliPaths.AmneziaWgExePath) || currentCheck?.AmneziaWg.HasUpdate == true;
+        if (!needUsque && !needAwg)
+        {
+            needUsque = true;
+            needAwg = true;
+        }
+
+        var notes = new List<string>();
+        bool anyOk = false;
+
+        if (needUsque)
+        {
+            (bool okU, string? _, string msgU) = await InstallOrUpdateUsqueAsync(cfg, log, ct).ConfigureAwait(false);
+            anyOk |= okU;
+            notes.Add(msgU);
+        }
+
+        if (needAwg)
+        {
+            (bool okA, string? _, string msgA) = await InstallOrUpdateAmneziaWgAsync(cfg, log, ct).ConfigureAwait(false);
+            anyOk |= okA;
+            notes.Add(msgA);
+        }
+
+        return (anyOk, string.Join(" | ", notes));
+    }
+
+    private static async Task<bool> EnsureWintunDllForUsqueAsync(string tempDir, CancellationToken ct)
+    {
+        string dst = Path.Combine(CliPaths.UsqueDir, "wintun.dll");
+        if (File.Exists(dst)) return true;
+
+        string awgCopy = Path.Combine(CliPaths.AmneziaWgDir, "wintun.dll");
+        if (File.Exists(awgCopy))
+        {
+            File.Copy(awgCopy, dst, overwrite: true);
+            return true;
+        }
+
+        byte[] wintunZip = await DownloadBytesFollowingRedirectsAsync(WintunZipUrl, ct).ConfigureAwait(false);
+        if (wintunZip.Length < 10_000) return false;
+
+        string wz = Path.Combine(tempDir, "wintun.zip");
+        await File.WriteAllBytesAsync(wz, wintunZip, ct).ConfigureAwait(false);
+        string wExt = Path.Combine(tempDir, "wintun_ext");
+        ZipFile.ExtractToDirectory(wz, wExt, overwriteFiles: true);
+
+        string? amd64Dll = Directory.GetFiles(wExt, "wintun.dll", SearchOption.AllDirectories)
+            .FirstOrDefault(p => p.Contains("amd64", StringComparison.OrdinalIgnoreCase));
+        if (string.IsNullOrEmpty(amd64Dll)) return false;
+
+        File.Copy(amd64Dll, dst, overwrite: true);
+        return true;
     }
 
     public static async Task<(bool Success, string? NewVersion, string Message)> UpdateFlowsealAsync(
@@ -197,7 +529,7 @@ public static class UpdatesService
                     string? parsedArgs = ExtractWinwsArgsFromBat(body);
                     if (!string.IsNullOrWhiteSpace(parsedArgs))
                     {
-                        string presetName = Path.GetFileNameWithoutExtension(batPath);
+                        string presetName = CliConfig.NormalizeStrategyName(Path.GetFileNameWithoutExtension(batPath));
                         strategies[presetName] = parsedArgs;
                     }
                 }
@@ -219,7 +551,7 @@ public static class UpdatesService
                         string? parsedArgs = ExtractWinwsArgsFromBat(body);
                         if (!string.IsNullOrWhiteSpace(parsedArgs))
                         {
-                            strategies[Path.GetFileNameWithoutExtension(batName)] = parsedArgs;
+                            strategies[CliConfig.NormalizeStrategyName(Path.GetFileNameWithoutExtension(batName))] = parsedArgs;
                         }
                     }
                     catch
@@ -253,7 +585,6 @@ public static class UpdatesService
             }
 
             int listsAdded = 0;
-            bool binariesReplaced = false;
 
             if (!string.IsNullOrEmpty(sourceRoot))
             {
@@ -310,7 +641,6 @@ public static class UpdatesService
                             try
                             {
                                 File.Copy(srcF, dstF, overwrite: true);
-                                binariesReplaced = true;
                             }
                             catch
                             {
@@ -359,10 +689,7 @@ public static class UpdatesService
                 }
             }
 
-            string engineTag = engine.IsCurrentEngineV2() ? "winws2/Lua" : "winws";
-            string listsNote = listsAdded > 0 ? $", +{listsAdded} записей в списки" : string.Empty;
-            string binNote = binariesReplaced ? ", компоненты обновлены" : string.Empty;
-            string msg = $"Основной Zapret обновлён до {latestTag} ({engineTag}{listsNote}{binNote})";
+            string msg = $"Стратегии и списки обновлены до {latestTag}" + (listsAdded > 0 ? $" (+{listsAdded})" : string.Empty);
             log?.Invoke(msg, LogLevel.Success);
             return (true, latestTag, msg);
         }
@@ -438,6 +765,24 @@ public static class UpdatesService
                                 downloaded[fname] = await File.ReadAllBytesAsync(candidate, ct).ConfigureAwait(false);
                             }
                         }
+
+                        if (useV2)
+                        {
+                            string? luaSrcDir = Directory.GetDirectories(extractDir, "lua", SearchOption.AllDirectories).FirstOrDefault();
+                            if (!string.IsNullOrEmpty(luaSrcDir))
+                            {
+                                Directory.CreateDirectory(CliPaths.LuaDir);
+                                foreach (string luaName in new[] { "zapret-antidpi.lua", "zapret-lib.lua" })
+                                {
+                                    string luaSrc = Path.Combine(luaSrcDir, luaName);
+                                    if (File.Exists(luaSrc))
+                                    {
+                                        byte[] luaBytes = await File.ReadAllBytesAsync(luaSrc, ct).ConfigureAwait(false);
+                                        await File.WriteAllBytesAsync(Path.Combine(CliPaths.LuaDir, luaName), luaBytes, ct).ConfigureAwait(false);
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -506,8 +851,8 @@ public static class UpdatesService
             }
 
             string msg = useV2
-                ? $"Ядро Zapret 2 (winws2 / WinDivert) обновлено до {targetVersion}"
-                : $"Ядро Zapret (winws / WinDivert) обновлено до {targetVersion}";
+                ? $"Ядро Zapret 2 обновлено до {targetVersion}"
+                : $"Ядро Zapret обновлено до {targetVersion}";
             log?.Invoke(msg, LogLevel.Success);
             return (true, targetVersion, msg);
         }
@@ -526,7 +871,8 @@ public static class UpdatesService
         UpdateCheckOutcome outcome,
         ZapretEngine engine,
         Action<string, LogLevel>? log = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        Action<string>? onStage = null)
     {
         if (string.IsNullOrWhiteSpace(outcome.AssetDownloadUrl))
         {
@@ -536,12 +882,14 @@ public static class UpdatesService
         string workDir = Path.Combine(Path.GetTempPath(), $"zfk_app_update_{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}");
         try
         {
+            onStage?.Invoke("Скачивание архива обновления...");
             byte[] payload = await DownloadBytesFollowingRedirectsAsync(outcome.AssetDownloadUrl, ct).ConfigureAwait(false);
             if (payload.Length < 4096)
             {
                 return (false, "Скачанный файл обновления повреждён или пуст.");
             }
 
+            onStage?.Invoke("Распаковка файлов обновления...");
             Directory.CreateDirectory(workDir);
             string stageDir = Path.Combine(workDir, "stage");
             Directory.CreateDirectory(stageDir);
@@ -552,7 +900,7 @@ public static class UpdatesService
                 await File.WriteAllBytesAsync(zipPath, payload, ct).ConfigureAwait(false);
                 ZipFile.ExtractToDirectory(zipPath, stageDir, overwriteFiles: true);
 
-                // If archive contains a single wrapper directory (e.g. ZapretFK-CLI/), descend into it
+                // If archive contains a single wrapper directory (e.g. ZapretFK/ or Zapret-FK/), descend into it
                 string[] topDirs = Directory.GetDirectories(stageDir);
                 string[] topFiles = Directory.GetFiles(stageDir);
                 if (topFiles.Length == 0 && topDirs.Length == 1)
@@ -563,14 +911,15 @@ public static class UpdatesService
             else
             {
                 // Direct standalone .exe release asset
-                string exeTarget = Path.Combine(stageDir, "app", "ZapretFK.Cli.exe");
+                string exeTarget = Path.Combine(stageDir, "app", "ZapretFK.exe");
                 Directory.CreateDirectory(Path.GetDirectoryName(exeTarget)!);
                 await File.WriteAllBytesAsync(exeTarget, payload, ct).ConfigureAwait(false);
             }
 
+            onStage?.Invoke("Остановка служб перед заменой файлов...");
             ZapretStatus before = await engine.GetStatusAsync().ConfigureAwait(false);
             bool wasRunning = before.ServiceRunning || before.WinwsRunning;
-            bool stopsDriver = Directory.Exists(Path.Combine(stageDir, "bin")) || before.WinwsRunning;
+            bool stopsDriver = Directory.Exists(Path.Combine(stageDir, "bin")) || before.WinwsRunning || before.ServiceRunning;
             if (stopsDriver)
             {
                 await engine.StopAsync(removeService: false).ConfigureAwait(false);
@@ -583,13 +932,14 @@ public static class UpdatesService
                 await tgMgr.StopAsync(disableAutostart: false, ct).ConfigureAwait(false);
             }
 
+            onStage?.Invoke("Запуск установщика обновления...");
             string targetRoot = CliPaths.RootDir.TrimEnd('\\');
             int currentPid = Process.GetCurrentProcess().Id;
             string scriptPath = Path.Combine(Path.GetTempPath(), $"zfk_selfupdate_{currentPid}.cmd");
             string launcherPath = File.Exists(Path.Combine(targetRoot, "ZapretFK.bat"))
                 ? Path.Combine(targetRoot, "ZapretFK.bat")
-                : Path.Combine(targetRoot, "app", "ZapretFK.Cli.exe");
-            string cliExePath = Path.Combine(targetRoot, "app", "ZapretFK.Cli.exe");
+                : Path.Combine(targetRoot, "app", "ZapretFK.exe");
+            string appExePath = Path.Combine(targetRoot, "app", "ZapretFK.exe");
 
             var cmdSb = new StringBuilder();
             cmdSb.AppendLine("@echo off");
@@ -601,18 +951,30 @@ public static class UpdatesService
             cmdSb.AppendLine("  set /a tries+=1");
             cmdSb.AppendLine("  if %tries% LSS 15 (timeout /t 1 /nobreak >nul & goto wait_exit)");
             cmdSb.AppendLine(")");
-            cmdSb.AppendLine("sc stop WinDivert >nul 2>&1");
             cmdSb.AppendLine($"sc stop {TgProxyManager.ServiceName} >nul 2>&1");
-            cmdSb.AppendLine($"robocopy \"{stageDir}\" \"{targetRoot}\" /E /R:5 /W:1 /XF zfk-cli-config.json list-general-user.txt list-exclude-user.txt ipset-exclude-user.txt >nul");
+            cmdSb.AppendLine($"sc stop {WarpManager.UsqueServiceName} >nul 2>&1");
+            cmdSb.AppendLine($"sc stop {WarpManager.AmneziaServiceName} >nul 2>&1");
+            cmdSb.AppendLine("sc stop zapret >nul 2>&1");
+            cmdSb.AppendLine("sc stop winws2 >nul 2>&1");
+            cmdSb.AppendLine("sc stop WinDivert >nul 2>&1");
+            cmdSb.AppendLine("taskkill /F /IM winws2.exe /T >nul 2>&1");
+            cmdSb.AppendLine("taskkill /F /IM winws.exe /T >nul 2>&1");
+            cmdSb.AppendLine("taskkill /F /IM usque.exe /T >nul 2>&1");
+            cmdSb.AppendLine("taskkill /F /IM amneziawg.exe /T >nul 2>&1");
+            cmdSb.AppendLine("taskkill /F /IM ZapretFK.exe /T >nul 2>&1");
+            cmdSb.AppendLine("taskkill /F /IM ZapretFK.Cli.exe /T >nul 2>&1");
+            cmdSb.AppendLine("timeout /t 1 /nobreak >nul");
+            cmdSb.AppendLine($"robocopy \"{stageDir}\" \"{targetRoot}\" /E /R:3 /W:1 /NJH /NJS /NP /XF zfk-cli-config.json usque-config.json ZapretFK_AWG.conf vpn-exclude.txt list-general-user.txt list-exclude-user.txt ipset-exclude-user.txt >nul");
+            cmdSb.AppendLine($"if exist \"{appExePath}\" if exist \"{targetRoot}\\app\\ZapretFK.Cli.exe\" del /f /q \"{targetRoot}\\app\\ZapretFK.Cli.exe\" >nul 2>&1");
             if (wasRunning)
             {
-                cmdSb.AppendLine($"if exist \"{cliExePath}\" \"{cliExePath}\" --start >nul 2>&1");
+                cmdSb.AppendLine($"if exist \"{appExePath}\" \"{appExePath}\" --start >nul 2>&1");
             }
             if (tgBefore.ServiceRunning)
             {
-                cmdSb.AppendLine($"if exist \"{cliExePath}\" \"{cliExePath}\" --tg-start >nul 2>&1");
+                cmdSb.AppendLine($"if exist \"{appExePath}\" \"{appExePath}\" --tg-start >nul 2>&1");
             }
-            cmdSb.AppendLine($"start \"Zapret FK CLI\" \"{launcherPath}\"");
+            cmdSb.AppendLine($"powershell -NoProfile -WindowStyle Hidden -Command \"Start-Process -FilePath '{launcherPath.Replace("'", "''")}' -WorkingDirectory '{targetRoot.Replace("'", "''")}'\" >nul 2>&1");
             cmdSb.AppendLine($"rmdir /s /q \"{workDir}\" >nul 2>&1");
             cmdSb.AppendLine("del \"%~f0\" >nul 2>&1");
 
@@ -621,16 +983,17 @@ public static class UpdatesService
             Process.Start(new ProcessStartInfo
             {
                 FileName = "cmd.exe",
-                Arguments = $"/c \"{scriptPath}\"",
+                Arguments = $"/d /c \"{scriptPath}\"",
                 UseShellExecute = true,
                 WindowStyle = ProcessWindowStyle.Hidden
             });
 
-            log?.Invoke($"Запущено обновление приложения до {outcome.LatestVersion}", LogLevel.Success);
+            log?.Invoke($"Обновление до {outcome.LatestVersion}...", LogLevel.Success);
             return (true, $"Обновление {outcome.LatestVersion} загружено — перезапуск приложения...");
         }
         catch (Exception ex)
         {
+            try { if (Directory.Exists(workDir)) Directory.Delete(workDir, recursive: true); } catch { }
             log?.Invoke($"Ошибка самообновления: {ex.Message}", LogLevel.Error);
             return (false, $"Ошибка самообновления: {ex.Message}");
         }
@@ -667,9 +1030,10 @@ public static class UpdatesService
 
         try
         {
-            using HttpResponseMessage apiRes = await client
-                .GetAsync($"https://api.github.com/repos/{repo}/releases/latest", ct)
-                .ConfigureAwait(false);
+            using HttpResponseMessage apiRes = await GetFollowingRedirectsAsync(
+                client,
+                $"https://api.github.com/repos/{repo}/releases/latest",
+                ct).ConfigureAwait(false);
             lastStatus = (int)apiRes.StatusCode;
             if (apiRes.IsSuccessStatusCode)
             {
@@ -691,29 +1055,41 @@ public static class UpdatesService
 
         try
         {
-            using var headReq = new HttpRequestMessage(HttpMethod.Head, $"https://github.com/{repo}/releases/latest");
-            using HttpResponseMessage headRes = await client.SendAsync(headReq, ct).ConfigureAwait(false);
-            if ((int)headRes.StatusCode is >= 300 and < 400 && headRes.Headers.Location != null)
+            string headUrl = $"https://github.com/{repo}/releases/latest";
+            for (int hop = 0; hop < 5; hop++)
             {
-                string loc = headRes.Headers.Location.ToString();
-                Match m = Regex.Match(loc, @"/releases/tag/([^/?#]+)");
-                if (m.Success)
+                using var headReq = new HttpRequestMessage(HttpMethod.Head, headUrl);
+                using HttpResponseMessage headRes = await client.SendAsync(headReq, ct).ConfigureAwait(false);
+                if ((int)headRes.StatusCode is >= 300 and < 400 && headRes.Headers.Location != null)
                 {
-                    string tag = m.Groups[1].Value;
-                    (string? assetUrl, bool isZip) = await FetchAssetFromExpandedHtmlAsync(client, repo, tag, preferCliZip, ct).ConfigureAwait(false);
-                    return new ReleaseMeta(true, 200, tag, $"{releasesUrl}/tag/{Uri.EscapeDataString(tag)}", assetUrl, isZip);
+                    string loc = headRes.Headers.Location.IsAbsoluteUri
+                        ? headRes.Headers.Location.ToString()
+                        : new Uri(new Uri(headUrl), headRes.Headers.Location).ToString();
+                    Match m = Regex.Match(loc, @"/releases/tag/([^/?#]+)");
+                    if (m.Success)
+                    {
+                        string tag = m.Groups[1].Value;
+                        string resolvedRepo = TryExtractRepoFromGithubUrl(loc) ?? repo;
+                        (string? assetUrl, bool isZip) = await FetchAssetFromExpandedHtmlAsync(client, resolvedRepo, tag, preferCliZip, ct).ConfigureAwait(false);
+                        return new ReleaseMeta(true, 200, tag, $"https://github.com/{resolvedRepo}/releases/tag/{Uri.EscapeDataString(tag)}", assetUrl, isZip);
+                    }
+
+                    // GitHub redirects /releases/latest -> /releases when repository has zero published releases.
+                    if (loc.TrimEnd('/').EndsWith("/releases", StringComparison.OrdinalIgnoreCase))
+                    {
+                        lastStatus = 404;
+                        return new ReleaseMeta(false, 404, null, releasesUrl, null, false);
+                    }
+
+                    headUrl = loc;
+                    continue;
                 }
 
-                // GitHub redirects /releases/latest -> /releases when repository has zero published releases.
-                if (loc.TrimEnd('/').EndsWith("/releases", StringComparison.OrdinalIgnoreCase))
+                if (lastStatus == 0 || (int)headRes.StatusCode == 404)
                 {
-                    lastStatus = 404;
-                    return new ReleaseMeta(false, 404, null, releasesUrl, null, false);
+                    lastStatus = (int)headRes.StatusCode;
                 }
-            }
-            else if (lastStatus == 0 || (int)headRes.StatusCode == 404)
-            {
-                lastStatus = (int)headRes.StatusCode;
+                break;
             }
         }
         catch
@@ -722,9 +1098,10 @@ public static class UpdatesService
 
         try
         {
-            using HttpResponseMessage tagsRes = await client
-                .GetAsync($"https://api.github.com/repos/{repo}/tags?per_page=1", ct)
-                .ConfigureAwait(false);
+            using HttpResponseMessage tagsRes = await GetFollowingRedirectsAsync(
+                client,
+                $"https://api.github.com/repos/{repo}/tags?per_page=1",
+                ct).ConfigureAwait(false);
             if (tagsRes.IsSuccessStatusCode)
             {
                 byte[] bytes = await tagsRes.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
@@ -817,6 +1194,7 @@ public static class UpdatesService
             var cliZip = items.FirstOrDefault(x =>
                 x.Name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) &&
                 (x.Name.Contains("cli", StringComparison.OrdinalIgnoreCase) ||
+                 x.Name.Contains("zapret", StringComparison.OrdinalIgnoreCase) ||
                  x.Name.Contains("routeutility", StringComparison.OrdinalIgnoreCase) ||
                  x.Name.Contains("win-x64", StringComparison.OrdinalIgnoreCase)));
             if (!string.IsNullOrEmpty(cliZip.Url)) return (cliZip.Url, true);
@@ -829,6 +1207,29 @@ public static class UpdatesService
                 x.Name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) &&
                 !x.Name.Contains("openwrt", StringComparison.OrdinalIgnoreCase));
             if (!string.IsNullOrEmpty(coreZip.Url)) return (coreZip.Url, true);
+        }
+
+        if (string.Equals(repo, UsqueRepo, StringComparison.OrdinalIgnoreCase))
+        {
+            var usqueWin = items.FirstOrDefault(x =>
+                x.Name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) &&
+                x.Name.Contains("windows", StringComparison.OrdinalIgnoreCase) &&
+                (x.Name.Contains("amd64", StringComparison.OrdinalIgnoreCase) ||
+                 x.Name.Contains("x86_64", StringComparison.OrdinalIgnoreCase)));
+            if (!string.IsNullOrEmpty(usqueWin.Url)) return (usqueWin.Url, true);
+        }
+
+        if (string.Equals(repo, AmneziaWgRepo, StringComparison.OrdinalIgnoreCase))
+        {
+            var awgMsi = items.FirstOrDefault(x =>
+                x.Name.EndsWith(".msi", StringComparison.OrdinalIgnoreCase) &&
+                x.Name.Contains("amd64", StringComparison.OrdinalIgnoreCase));
+            if (!string.IsNullOrEmpty(awgMsi.Url)) return (awgMsi.Url, false);
+
+            var awgZip = items.FirstOrDefault(x =>
+                x.Name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) &&
+                x.Name.Contains("amd64", StringComparison.OrdinalIgnoreCase));
+            if (!string.IsNullOrEmpty(awgZip.Url)) return (awgZip.Url, true);
         }
 
         var anyZip = items.FirstOrDefault(x => x.Name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase));
@@ -903,12 +1304,10 @@ public static class UpdatesService
     {
         for (int i = 0; i < 15; i++)
         {
-            CmdResult r1 = await ProcessHelper.RunHiddenAsync("sc.exe", "query WinDivert", 1500, ct).ConfigureAwait(false);
-            CmdResult r2 = await ProcessHelper.RunHiddenAsync("sc.exe", "query WinDivert14", 1500, ct).ConfigureAwait(false);
-            bool alive = r1.StdOut.Contains("RUNNING", StringComparison.OrdinalIgnoreCase) ||
-                         r1.StdOut.Contains("STOP_PENDING", StringComparison.OrdinalIgnoreCase) ||
-                         r2.StdOut.Contains("RUNNING", StringComparison.OrdinalIgnoreCase) ||
-                         r2.StdOut.Contains("STOP_PENDING", StringComparison.OrdinalIgnoreCase);
+            WinServiceState r1 = WindowsServiceHelper.QueryService("WinDivert");
+            WinServiceState r2 = WindowsServiceHelper.QueryService("WinDivert14");
+            bool alive = r1.Running || r1.StartPending || r1.StopPending ||
+                         r2.Running || r2.StartPending || r2.StopPending;
             if (!alive)
             {
                 await Task.Delay(120, ct).ConfigureAwait(false);
@@ -976,9 +1375,38 @@ public static class UpdatesService
         return null;
     }
 
+    private static async Task<HttpResponseMessage> GetFollowingRedirectsAsync(
+        HttpClient client,
+        string url,
+        CancellationToken ct)
+    {
+        string currentUrl = url;
+        for (int hop = 0; hop < 5; hop++)
+        {
+            HttpResponseMessage res = await client.GetAsync(currentUrl, ct).ConfigureAwait(false);
+            if ((int)res.StatusCode is >= 300 and < 400 && res.Headers.Location != null)
+            {
+                string next = res.Headers.Location.IsAbsoluteUri
+                    ? res.Headers.Location.ToString()
+                    : new Uri(new Uri(currentUrl), res.Headers.Location).ToString();
+                res.Dispose();
+                currentUrl = next;
+                continue;
+            }
+            return res;
+        }
+        return await client.GetAsync(currentUrl, ct).ConfigureAwait(false);
+    }
+
+    private static string? TryExtractRepoFromGithubUrl(string url)
+    {
+        Match m = Regex.Match(url, @"github\.com/([^/]+/[^/]+)/releases/", RegexOptions.IgnoreCase);
+        return m.Success ? m.Groups[1].Value : null;
+    }
+
     private static async Task<byte[]> DownloadBytesFollowingRedirectsAsync(string url, CancellationToken ct)
     {
-        foreach (HttpClient client in new[] { GitHubClient, DirectGitHubClient })
+        foreach (HttpClient client in new[] { DownloadClient, DirectDownloadClient })
         {
             try
             {

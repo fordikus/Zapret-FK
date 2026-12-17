@@ -1,10 +1,10 @@
 <#
 .SYNOPSIS
-    Downloads and installs the latest release of Zapret-FK for Windows.
+    Downloads and installs the latest release of ZapretFK for Windows.
 .EXAMPLE
-    irm https://raw.githubusercontent.com/fordikus/Zapret-FK/refs/heads/main/install.ps1 | iex
+    irm https://raw.githubusercontent.com/fordikus/Zapret-FK/main/install.ps1 | iex
 #>
-function Install-Zapret-FK {
+function Install-ZapretFk {
     [CmdletBinding()]
     param(
         [string]$InstallDir = '',
@@ -16,7 +16,7 @@ function Install-Zapret-FK {
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
     $repo = 'fordikus/Zapret-FK'
-    $headers = @{ 'User-Agent' = 'Zapret-FK-Installer/1.0' }
+    $headers = @{ 'User-Agent' = 'ZapretFK-Installer/1.0' }
 
     Write-Host ''
     Write-Host '  Zapret-FK Installer' -ForegroundColor Cyan
@@ -48,7 +48,7 @@ function Install-Zapret-FK {
         $resp = $null
         try {
             $latestReq = [System.Net.HttpWebRequest]::Create("https://github.com/$repo/releases/latest")
-            $latestReq.UserAgent = 'Zapret-FK-Installer/1.0'
+            $latestReq.UserAgent = 'ZapretFK-Installer/1.0'
             $latestReq.AllowAutoRedirect = $true
             $latestReq.Timeout = 15000
             $resp = $latestReq.GetResponse()
@@ -80,7 +80,7 @@ function Install-Zapret-FK {
 
     Write-Host "  Version : $tag" -ForegroundColor Gray
 
-    $tempRoot = Join-Path $env:TEMP ("routeutility_install_" + [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())
+    $tempRoot = Join-Path $env:TEMP ("zapretfk_install_" + [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())
     $zipPath = Join-Path $tempRoot 'release.zip'
     $extractDir = Join-Path $tempRoot 'extract'
 
@@ -102,10 +102,10 @@ function Install-Zapret-FK {
         }
 
         $srcBat = Get-ChildItem -Path $sourceDir -Filter '*.bat' -File -ErrorAction SilentlyContinue | Select-Object -First 1
-        $baseProduct = if ($srcBat) { $srcBat.BaseName } else { 'RouteUtility-FK' }
-        $displayTitle = ($baseProduct -creplace '([a-z])([A-Z])', '$1 $2') + ' CLI'
+        $baseProduct = if ($srcBat) { $srcBat.BaseName } else { 'ZapretFK' }
+        $displayTitle = $baseProduct -creplace '([a-z])([A-Z])', '$1 $2'
         $targetDir = if ([string]::IsNullOrWhiteSpace($InstallDir)) {
-            Join-Path $env:LOCALAPPDATA ($baseProduct + '-CLI')
+            Join-Path $env:LOCALAPPDATA $baseProduct
         } else {
             $InstallDir
         }
@@ -177,4 +177,4 @@ function Install-Zapret-FK {
     }
 }
 
-Install-Zapret-FK
+Install-ZapretFk

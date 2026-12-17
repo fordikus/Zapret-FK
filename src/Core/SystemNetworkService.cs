@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Net.NetworkInformation;
 using System.Text;
@@ -8,6 +9,24 @@ using System.Threading.Tasks;
 using Microsoft.Win32;
 
 namespace ZapretFK.Cli.Core;
+
+public enum DefenderExclusionState
+{
+    Unknown = 0,
+    Included = 1,
+    NotIncluded = 2,
+    DefenderDisabled = 3
+}
+
+public readonly record struct EnvironmentHealthReport(
+    bool BfeRunning,
+    bool HasWinwsEngine,
+    bool HasWinDivertDll,
+    bool HasWinDivertSys,
+    bool HasCygwinDll,
+    string? MissingCoreFile,
+    bool IsAsciiPath,
+    DefenderExclusionState DefenderExclusion);
 
 public readonly record struct TcpGlobalState(
     bool TimestampsEnabled,
@@ -83,7 +102,7 @@ public static class SystemNetworkService
                 bool ok = await RunNetshOrElevateAsync("interface tcp set global timestamps=enabled").ConfigureAwait(false);
                 if (ok)
                 {
-                    log?.Invoke("[TCP] Включены RFC 1323 Timestamps для стабильного обхода", LogLevel.Info);
+                    log?.Invoke("TCP Timestamps включены", LogLevel.Info);
                 }
             }
 
@@ -218,13 +237,13 @@ public static class SystemNetworkService
             {
                 log?.Invoke(
                     enable
-                        ? "Применена совместимость Windows 11 для WinDivert (LSO/RSC отключены, TCP Timestamps включены)"
-                        : "Сетевые параметры Windows (LSO/RSC) возвращены к стандартным",
+                        ? "Фикс сети Win11 включён"
+                        : "Фикс сети Win11 отключён",
                     enable ? LogLevel.Success : LogLevel.Info);
             }
             else
             {
-                log?.Invoke("Не удалось изменить параметры LSO/RSC (требуются права администратора)", LogLevel.Warning);
+                log?.Invoke("Нет прав для настройки LSO/RSC", LogLevel.Warning);
             }
 
             return ok;
@@ -233,6 +252,184 @@ public static class SystemNetworkService
         {
             log?.Invoke($"Ошибка настройки сети WinDivert: {ex.Message}", LogLevel.Warning);
             return false;
+        }
+    }
+
+    public static bool IsAsciiPath(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return true;
+        foreach (char ch in path)
+        {
+            if (ch >= 128) return false;
+        }
+        return true;
+    }
+
+    public static bool IsPathCoveredByExclusions(string targetPath, IEnumerable<string>? exclusions)
+    {
+        if (string.IsNullOrWhiteSpace(targetPath) || exclusions == null) return false;
+        string normTarget = Path.GetFullPath(targetPath).TrimEnd('\\', '/');
+        foreach (string raw in exclusions)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) continue;
+            try
+            {
+                string normExcl = Path.GetFullPath(raw.Trim().Trim('"')).TrimEnd('\\', '/');
+                if (string.Equals(normTarget, normExcl, StringComparison.OrdinalIgnoreCase) ||
+                    normTarget.StartsWith(normExcl + "\\", StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+            catch
+            {
+            }
+        }
+        return false;
+    }
+
+    public static async Task<DefenderExclusionState> GetDefenderExclusionStateAsync(
+        string? folderPath = null,
+        CancellationToken ct = default)
+    {
+        try
+        {
+            WinServiceState wdSvc = WindowsServiceHelper.QueryService("WinDefend");
+            if (!wdSvc.Installed || !wdSvc.Running)
+            {
+                return DefenderExclusionState.DefenderDisabled;
+            }
+
+            string target = folderPath ?? CliPaths.RootDir;
+            const string script = "try { (Get-MpPreference).ExclusionPath | ForEach-Object { $_ } } catch { exit 2 }";
+            string encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(script));
+            CmdResult res = await ProcessHelper.RunHiddenAsync(
+                "powershell.exe",
+                $"-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand {encoded}",
+                4000,
+                Encoding.UTF8,
+                ct).ConfigureAwait(false);
+            if (!res.Ok)
+            {
+                return DefenderExclusionState.Unknown;
+            }
+
+            string[] paths = res.StdOut.Split(["\r\n", "\r", "\n"], StringSplitOptions.RemoveEmptyEntries);
+            return IsPathCoveredByExclusions(target, paths)
+                ? DefenderExclusionState.Included
+                : DefenderExclusionState.NotIncluded;
+        }
+        catch
+        {
+            return DefenderExclusionState.Unknown;
+        }
+    }
+
+    public static async Task<EnvironmentHealthReport> InspectEnvironmentAsync(
+        bool checkDefender = true,
+        CancellationToken ct = default)
+    {
+        bool bfeRunning = WindowsServiceHelper.QueryService("BFE").Running;
+        bool hasWinws = CliPaths.HasAnyWinwsEngine;
+        bool hasDivertDll = File.Exists(Path.Combine(CliPaths.BinDir, "WinDivert.dll"));
+        bool hasDivertSys = File.Exists(Path.Combine(CliPaths.BinDir, "WinDivert64.sys"));
+        bool hasCygwin = File.Exists(Path.Combine(CliPaths.BinDir, "cygwin1.dll"));
+
+        string? missingCore = !hasWinws ? "winws2.exe"
+            : !hasDivertSys ? "WinDivert64.sys"
+            : !hasDivertDll ? "WinDivert.dll"
+            : !hasCygwin ? "cygwin1.dll"
+            : null;
+
+        bool isAscii = IsAsciiPath(CliPaths.RootDir);
+        DefenderExclusionState defender = checkDefender
+            ? await GetDefenderExclusionStateAsync(CliPaths.RootDir, ct).ConfigureAwait(false)
+            : DefenderExclusionState.Unknown;
+
+        return new EnvironmentHealthReport(
+            bfeRunning,
+            hasWinws,
+            hasDivertDll,
+            hasDivertSys,
+            hasCygwin,
+            missingCore,
+            isAscii,
+            defender);
+    }
+
+    public static string? FormatBlockingReason(EnvironmentHealthReport env, bool en = false)
+    {
+        if (env.MissingCoreFile != null)
+        {
+            return en
+                ? $"Missing bin\\{env.MissingCoreFile} (check antivirus / Windows Defender)"
+                : $"Отсутствует bin\\{env.MissingCoreFile} (возможно, удалил Windows Defender)";
+        }
+
+        if (!env.BfeRunning)
+        {
+            return en
+                ? "Windows BFE service (Base Filtering Engine) is stopped — WinDivert cannot start"
+                : "Служба BFE (Base Filtering Engine) отключена — WinDivert не сможет запуститься";
+        }
+
+        return null;
+    }
+
+    public static async Task<(bool Ok, string Message)> AddDefenderExclusionAsync(
+        string? folderPath = null,
+        Action<string, LogLevel>? log = null,
+        bool en = false)
+    {
+        try
+        {
+            string target = Path.GetFullPath(folderPath ?? CliPaths.RootDir);
+            WinServiceState wdSvc = WindowsServiceHelper.QueryService("WinDefend");
+            if (!wdSvc.Installed || !wdSvc.Running)
+            {
+                string offMsg = en
+                    ? "Windows Defender service is inactive."
+                    : "Служба Windows Defender не активна.";
+                log?.Invoke(offMsg, LogLevel.Info);
+                return (false, offMsg);
+            }
+
+            string escaped = target.Replace("'", "''");
+            string script = $"Add-MpPreference -ExclusionPath '{escaped}'";
+            string encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(script));
+            string psArgs = $"-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand {encoded}";
+
+            bool ok;
+            if (ProcessHelper.IsAdministrator())
+            {
+                CmdResult res = await ProcessHelper.RunHiddenAsync("powershell.exe", psArgs, 8000).ConfigureAwait(false);
+                ok = res.Ok;
+            }
+            else
+            {
+                ok = await ProcessHelper.RunElevatedAsync("powershell.exe", psArgs, 12000).ConfigureAwait(false);
+            }
+
+            if (ok)
+            {
+                string okMsg = en
+                    ? "Folder added to Windows Defender exclusions."
+                    : "Папка добавлена в исключения Windows Defender.";
+                log?.Invoke(okMsg, LogLevel.Success);
+                return (true, okMsg);
+            }
+
+            string errMsg = en
+                ? "Failed to add Defender exclusion (Tamper Protection or rights)."
+                : "Не удалось добавить в исключения Defender (права или защита от подделки).";
+            log?.Invoke(errMsg, LogLevel.Warning);
+            return (false, errMsg);
+        }
+        catch (Exception ex)
+        {
+            string msg = ex.Message;
+            log?.Invoke(msg, LogLevel.Warning);
+            return (false, msg);
         }
     }
 

@@ -3,4 +3,7 @@ release/
 src/bin/
 src/obj/
 zfk-cli-config.json
+data/zfk-cli-config.json
+data/vpn-exclude.txt
+data/warp/
 *.log

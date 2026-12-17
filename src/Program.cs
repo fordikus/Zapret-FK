@@ -15,18 +15,19 @@ internal static class Program
         {
             return RunTgProxyServiceHost();
         }
+        if (args.Length > 0 && args[0].Trim().Equals("--warp-usque-service", StringComparison.OrdinalIgnoreCase))
+        {
+            return RunWarpUsqueServiceHost();
+        }
 
         Ansi.InitConsole();
-        Console.Title = $"Zapret FK CLI {UpdatesService.CurrentAppVersion}";
+        Console.Title = $"ZapretFK {UpdatesService.CurrentAppVersion}";
 
         CliPaths.EnsureDirectories();
         CliConfig cfg = CliConfig.Load();
         using var engine = new ZapretEngine();
         var tgManager = new TgProxyManager();
-
-        bool forceNoWt = Array.Exists(args, a =>
-            a.Equals("--no-wt", StringComparison.OrdinalIgnoreCase) ||
-            a.Equals("--wt-launched", StringComparison.OrdinalIgnoreCase));
+        var warpManager = new WarpManager();
 
         if (args.Length > 0)
         {
@@ -115,7 +116,7 @@ internal static class Program
             }
         }
 
-        // Interactive TUI mode: always request Administrator privileges first, then host inside Windows Terminal
+        // Interactive TUI mode: request Administrator privileges when needed and run in the user's configured terminal
         if (!Console.IsInputRedirected && !Console.IsOutputRedirected)
         {
             if (!ProcessHelper.IsAdministrator())
@@ -125,31 +126,6 @@ internal static class Program
                     return 0;
                 }
             }
-            else if (!forceNoWt && string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WT_SESSION")))
-            {
-                string wtExe = Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                    "Microsoft", "WindowsApps", "wt.exe");
-                string? selfExe = Environment.ProcessPath;
-                if (File.Exists(wtExe) && !string.IsNullOrWhiteSpace(selfExe))
-                {
-                    try
-                    {
-                        string forwarded = string.Join(" ", Array.ConvertAll(args, a => a.Contains(' ') ? $"\"{a}\"" : a));
-                        string wtArgs = $"-w new --title \"Zapret FK CLI\" \"{selfExe}\" --wt-launched {forwarded}".TrimEnd();
-                        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
-                        {
-                            FileName = wtExe,
-                            Arguments = wtArgs,
-                            UseShellExecute = true
-                        });
-                        return 0;
-                    }
-                    catch
-                    {
-                    }
-                }
-            }
         }
 
         if (Directory.GetFiles(CliPaths.StrategiesDir, "*.bat").Length == 0)
@@ -157,38 +133,10 @@ internal static class Program
             engine.GenerateFlowsealBatchFiles(cfg);
         }
 
-        Task? tgAutostartTask = null;
-        if (cfg.TgEnabled && cfg.TgAutoStart && ProcessHelper.IsAdministrator())
-        {
-            tgAutostartTask = Task.Run(async () =>
-            {
-                try
-                {
-                    TgProxyServiceStatus st = await tgManager.GetStatusAsync(cfg).ConfigureAwait(false);
-                    if (!st.ServiceRunning || !st.AutoStartEnabled)
-                    {
-                        await tgManager.StartAsync(cfg).ConfigureAwait(false);
-                    }
-                }
-                catch
-                {
-                }
-            });
-        }
+        ZapretStatus? initialStatus = null;
+        _ = args;
 
-        bool skipSplash = Array.Exists(args, a => a.Equals("--no-splash", StringComparison.OrdinalIgnoreCase));
-        if (!skipSplash)
-        {
-            ZapretStatus initial = await engine.GetStatusAsync().ConfigureAwait(false);
-            SplashScreen.Play(cfg, initial.ServiceRunning || initial.WinwsRunning);
-        }
-
-        if (tgAutostartTask != null)
-        {
-            await Task.WhenAny(tgAutostartTask, Task.Delay(2500)).ConfigureAwait(false);
-        }
-
-        using var app = new MenuApp(cfg, engine, tgManager);
+        using var app = new MenuApp(cfg, engine, tgManager, initialStatus, warpManager);
         await app.RunAsync().ConfigureAwait(false);
         return 0;
     }
@@ -241,19 +189,39 @@ internal static class Program
         return ok ? 0 : 1;
     }
 
+    private static int RunWarpUsqueServiceHost()
+    {
+        string logPath = Path.Combine(CliPaths.WarpDataDir, "usque-service.log");
+        (bool ok, string hostErr) = WindowsServiceHelper.RunWindowsService(
+            WarpManager.UsqueServiceName,
+            WarpManager.RunUsqueServiceLoopAsync);
+
+        if (!ok && !string.IsNullOrWhiteSpace(hostErr))
+        {
+            try
+            {
+                CliPaths.EnsureWarpDirectories();
+                File.WriteAllText(logPath, $"{DateTime.Now:O} Host failed: {hostErr}{Environment.NewLine}");
+            }
+            catch { }
+        }
+
+        return ok ? 0 : 1;
+    }
+
     private static void PrintHelp()
     {
-        Console.WriteLine($"Zapret FK CLI {UpdatesService.CurrentAppVersion} — Консольный менеджер обхода DPI (Flowseal + Zapret FK)");
+        Console.WriteLine($"ZapretFK {UpdatesService.CurrentAppVersion} — Менеджер обхода DPI (Flowseal + ZapretFK)");
         Console.WriteLine();
         Console.WriteLine("Использование:");
-        Console.WriteLine("  ZapretFK.Cli.exe              Запуск интерактивного TUI-меню с заставкой");
-        Console.WriteLine("  ZapretFK.Cli.exe --no-splash  Запуск сразу в меню без заставки");
-        Console.WriteLine("  ZapretFK.Cli.exe --status     Показать статус служб и стратегий");
-        Console.WriteLine("  ZapretFK.Cli.exe --gen-bats   Сгенерировать strategies/*.bat из JSON");
-        Console.WriteLine("  ZapretFK.Cli.exe --start      Запустить winws.exe с текущей стратегией");
-        Console.WriteLine("  ZapretFK.Cli.exe --stop       Остановить winws.exe и службу zapret");
-        Console.WriteLine("  ZapretFK.Cli.exe --tg-start   Запустить фоновую службу Telegram Прокси");
-        Console.WriteLine("  ZapretFK.Cli.exe --tg-stop    Остановить службу Telegram Прокси");
-        Console.WriteLine("  ZapretFK.Cli.exe --tg-status  Показать статус Telegram Прокси");
+        Console.WriteLine("  ZapretFK.exe              Запуск интерактивного меню с заставкой");
+        Console.WriteLine("  ZapretFK.exe --no-splash  Запуск сразу в меню без заставки");
+        Console.WriteLine("  ZapretFK.exe --status     Показать статус служб и стратегий");
+        Console.WriteLine("  ZapretFK.exe --gen-bats   Сгенерировать strategies/*.bat из JSON");
+        Console.WriteLine("  ZapretFK.exe --start      Запустить winws.exe с текущей стратегией");
+        Console.WriteLine("  ZapretFK.exe --stop       Остановить winws.exe и службу zapret");
+        Console.WriteLine("  ZapretFK.exe --tg-start   Запустить фоновую службу Telegram Прокси");
+        Console.WriteLine("  ZapretFK.exe --tg-stop    Остановить службу Telegram Прокси");
+        Console.WriteLine("  ZapretFK.exe --tg-status  Показать статус Telegram Прокси");
     }
 }

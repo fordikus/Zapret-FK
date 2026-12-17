@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
@@ -26,8 +27,8 @@ public sealed class TgProxyConfig
     public int Port { get; init; } = 1443;
     public string Secret { get; init; } = "fbe0ef2d648014f07fb6f0e41aa2ec03";
     public string DcIps { get; init; } = "2:149.154.167.220, 4:149.154.167.220";
-    public int PoolSize { get; init; } = 4;
-    public int BufferKb { get; init; } = 256;
+    public int PoolSize { get; init; } = 8;
+    public int BufferKb { get; init; } = 512;
     public bool CfProxyFallback { get; init; } = true;
     public string CfDomains { get; init; } = string.Empty;
     public string WorkerDomains { get; init; } = string.Empty;
@@ -669,24 +670,55 @@ public sealed class TgWsProxyService : IDisposable
         }
     }
 
+    private static void TransformBridgeChunkInPlace(CryptoContext ctx, byte[] buf, int count, bool isUpstream)
+    {
+        Span<byte> span = buf.AsSpan(0, count);
+        if (isUpstream)
+        {
+            ctx.CltDec.Process(span, span);
+            ctx.TgEnc.Process(span, span);
+        }
+        else
+        {
+            ctx.TgDec.Process(span, span);
+            ctx.CltEnc.Process(span, span);
+        }
+    }
+
+    private static byte[] TransformBridgeChunkCopy(CryptoContext ctx, byte[] buf, int count, bool isUpstream)
+    {
+        byte[] outBuf = new byte[count];
+        ReadOnlySpan<byte> src = buf.AsSpan(0, count);
+        if (isUpstream)
+        {
+            ctx.CltDec.Process(src, outBuf);
+            ctx.TgEnc.Process(outBuf, outBuf);
+        }
+        else
+        {
+            ctx.TgDec.Process(src, outBuf);
+            ctx.CltEnc.Process(outBuf, outBuf);
+        }
+        return outBuf;
+    }
+
     private async Task BridgeWebSocketAsync(IMtprotoStream io, RawWsClient ws, CryptoContext ctx, MsgSplitter splitter, CancellationToken ct)
     {
         using var bridgeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
 
         Task upTask = Task.Run(async () =>
         {
-            byte[] buf = new byte[65536];
+            int bufSize = Math.Clamp(_cfg.BufferKb, 64, 1024) * 1024;
+            byte[] buf = ArrayPool<byte>.Shared.Rent(bufSize);
             try
             {
                 while (!bridgeCts.IsCancellationRequested)
                 {
-                    int read = await io.ReadAsync(buf, bridgeCts.Token).ConfigureAwait(false);
+                    int read = await io.ReadAsync(buf.AsMemory(0, bufSize), bridgeCts.Token).ConfigureAwait(false);
                     if (read <= 0) break;
 
                     Interlocked.Add(ref _bytesUp, read);
-                    byte[] enc = new byte[read];
-                    ctx.CltDec.Process(buf.AsSpan(0, read), enc);
-                    ctx.TgEnc.Process(enc, enc);
+                    byte[] enc = TransformBridgeChunkCopy(ctx, buf, read, isUpstream: true);
 
                     List<byte[]> parts = splitter.Split(enc);
                     if (parts.Count == 1)
@@ -704,6 +736,7 @@ public sealed class TgWsProxyService : IDisposable
             }
             finally
             {
+                ArrayPool<byte>.Shared.Return(buf);
                 bridgeCts.Cancel();
             }
         }, bridgeCts.Token);
@@ -718,11 +751,10 @@ public sealed class TgWsProxyService : IDisposable
                     if (data == null) break;
 
                     Interlocked.Add(ref _bytesDown, data.Length);
-                    byte[] plain = new byte[data.Length];
-                    ctx.TgDec.Process(data, plain);
-                    ctx.CltEnc.Process(plain, plain);
+                    ctx.TgDec.Process(data, data);
+                    ctx.CltEnc.Process(data, data);
 
-                    await io.WriteAsync(plain, bridgeCts.Token).ConfigureAwait(false);
+                    await io.WriteAsync(data, bridgeCts.Token).ConfigureAwait(false);
                 }
             }
             catch
@@ -804,7 +836,9 @@ public sealed class TgWsProxyService : IDisposable
     {
         try
         {
-            using var remote = new TcpClient { NoDelay = true };
+            int sockBuf = Math.Clamp(_cfg.BufferKb, 64, 1024) * 1024;
+            using var remote = new TcpClient { NoDelay = true, SendBufferSize = sockBuf, ReceiveBufferSize = sockBuf };
+            try { remote.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.KeepAlive, true); } catch { }
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeoutCts.CancelAfter(10000);
             await remote.ConnectAsync(dstIp, 443, timeoutCts.Token).ConfigureAwait(false);
@@ -815,42 +849,46 @@ public sealed class TgWsProxyService : IDisposable
             using var bridgeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             Task upTask = Task.Run(async () =>
             {
-                byte[] buf = new byte[65536];
+                byte[] buf = ArrayPool<byte>.Shared.Rent(sockBuf);
                 try
                 {
                     while (!bridgeCts.IsCancellationRequested)
                     {
-                        int n = await io.ReadAsync(buf, bridgeCts.Token).ConfigureAwait(false);
+                        int n = await io.ReadAsync(buf.AsMemory(0, sockBuf), bridgeCts.Token).ConfigureAwait(false);
                         if (n <= 0) break;
                         Interlocked.Add(ref _bytesUp, n);
-                        byte[] outBuf = new byte[n];
-                        ctx.CltDec.Process(buf.AsSpan(0, n), outBuf);
-                        ctx.TgEnc.Process(outBuf, outBuf);
-                        await remStream.WriteAsync(outBuf, bridgeCts.Token).ConfigureAwait(false);
+                        TransformBridgeChunkInPlace(ctx, buf, n, isUpstream: true);
+                        await remStream.WriteAsync(buf.AsMemory(0, n), bridgeCts.Token).ConfigureAwait(false);
                     }
                 }
                 catch { }
-                finally { bridgeCts.Cancel(); }
+                finally
+                {
+                    ArrayPool<byte>.Shared.Return(buf);
+                    bridgeCts.Cancel();
+                }
             }, bridgeCts.Token);
 
             Task downTask = Task.Run(async () =>
             {
-                byte[] buf = new byte[65536];
+                byte[] buf = ArrayPool<byte>.Shared.Rent(sockBuf);
                 try
                 {
                     while (!bridgeCts.IsCancellationRequested)
                     {
-                        int n = await remStream.ReadAsync(buf, bridgeCts.Token).ConfigureAwait(false);
+                        int n = await remStream.ReadAsync(buf.AsMemory(0, sockBuf), bridgeCts.Token).ConfigureAwait(false);
                         if (n <= 0) break;
                         Interlocked.Add(ref _bytesDown, n);
-                        byte[] outBuf = new byte[n];
-                        ctx.TgDec.Process(buf.AsSpan(0, n), outBuf);
-                        ctx.CltEnc.Process(outBuf, outBuf);
-                        await io.WriteAsync(outBuf, bridgeCts.Token).ConfigureAwait(false);
+                        TransformBridgeChunkInPlace(ctx, buf, n, isUpstream: false);
+                        await io.WriteAsync(buf.AsMemory(0, n), bridgeCts.Token).ConfigureAwait(false);
                     }
                 }
                 catch { }
-                finally { bridgeCts.Cancel(); }
+                finally
+                {
+                    ArrayPool<byte>.Shared.Return(buf);
+                    bridgeCts.Cancel();
+                }
             }, bridgeCts.Token);
 
             await Task.WhenAny(upTask, downTask).ConfigureAwait(false);
@@ -869,7 +907,7 @@ public sealed class TgWsProxyService : IDisposable
         {
             try
             {
-                return await RawWsClient.ConnectAsync(targetIp, domain, wsPath, FrontingSni, 3000, true, ct).ConfigureAwait(false);
+                return await RawWsClient.ConnectAsync(targetIp, domain, wsPath, FrontingSni, 6000, true, ct).ConfigureAwait(false);
             }
             catch
             {
@@ -878,7 +916,7 @@ public sealed class TgWsProxyService : IDisposable
 
         try
         {
-            RawWsClient direct = await RawWsClient.ConnectAsync(targetIp, domain, wsPath, null, 3000, true, ct).ConfigureAwait(false);
+            RawWsClient direct = await RawWsClient.ConnectAsync(targetIp, domain, wsPath, null, 6000, true, ct).ConfigureAwait(false);
             _tryFrontingFirst = false;
             return direct;
         }
@@ -890,7 +928,7 @@ public sealed class TgWsProxyService : IDisposable
         {
             try
             {
-                RawWsClient fronted = await RawWsClient.ConnectAsync(targetIp, domain, wsPath, FrontingSni, 3000, true, ct).ConfigureAwait(false);
+                RawWsClient fronted = await RawWsClient.ConnectAsync(targetIp, domain, wsPath, FrontingSni, 6000, true, ct).ConfigureAwait(false);
                 _tryFrontingFirst = true;
                 return fronted;
             }
@@ -1642,7 +1680,13 @@ public sealed class TgWsProxyService : IDisposable
             bool secure,
             CancellationToken ct)
         {
-            var tcp = new TcpClient(AddressFamily.InterNetwork) { NoDelay = true };
+            var tcp = new TcpClient(AddressFamily.InterNetwork)
+            {
+                NoDelay = true,
+                SendBufferSize = 512 * 1024,
+                ReceiveBufferSize = 512 * 1024
+            };
+            try { tcp.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.KeepAlive, true); } catch { }
             try
             {
                 using var tCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -1881,10 +1925,27 @@ public sealed class TgWsProxyService : IDisposable
             byte[] outBuf = new byte[n];
             int filled = 0;
 
-            if (_extraPos < _extra.Length)
+            while (filled < n)
             {
-                int copy = Math.Min(n, _extra.Length - _extraPos);
-                Buffer.BlockCopy(_extra, _extraPos, outBuf, 0, copy);
+                if (_extraPos >= _extra.Length)
+                {
+                    if (n - filled >= 8192)
+                    {
+                        int direct = await _stream.ReadAsync(outBuf.AsMemory(filled, n - filled), ct).ConfigureAwait(false);
+                        if (direct <= 0) throw new EndOfStreamException();
+                        filled += direct;
+                        continue;
+                    }
+
+                    byte[] chunk = new byte[65536];
+                    int got = await _stream.ReadAsync(chunk, ct).ConfigureAwait(false);
+                    if (got <= 0) throw new EndOfStreamException();
+                    _extra = got == chunk.Length ? chunk : chunk[..got];
+                    _extraPos = 0;
+                }
+
+                int copy = Math.Min(n - filled, _extra.Length - _extraPos);
+                Buffer.BlockCopy(_extra, _extraPos, outBuf, filled, copy);
                 _extraPos += copy;
                 filled += copy;
                 if (_extraPos >= _extra.Length)
@@ -1892,13 +1953,6 @@ public sealed class TgWsProxyService : IDisposable
                     _extra = [];
                     _extraPos = 0;
                 }
-            }
-
-            while (filled < n)
-            {
-                int got = await _stream.ReadAsync(outBuf.AsMemory(filled, n - filled), ct).ConfigureAwait(false);
-                if (got <= 0) throw new EndOfStreamException();
-                filled += got;
             }
             return outBuf;
         }

@@ -6,13 +6,27 @@ using System.Threading.Tasks;
 
 namespace ZapretFK.Cli.Core;
 
+internal readonly record struct WinServiceState(
+    bool Installed,
+    bool Running,
+    bool StartPending,
+    bool StopPending,
+    bool AutoStart,
+    string? BinaryPath)
+{
+    public bool IsActive => Running || StartPending;
+}
+
 /// <summary>
 /// Registers, updates, and starts Windows services directly through advapi32.dll
 /// to avoid sc.exe command-line length and quote-escaping limits.
 /// </summary>
 internal static class WindowsServiceHelper
 {
+    private const uint ScManagerConnect = 0x0001;
     private const uint ScManagerAllAccess = 0xF003F;
+    private const uint ServiceQueryConfig = 0x0001;
+    private const uint ServiceQueryStatus = 0x0004;
     private const uint ServiceAllAccess = 0xF01FF;
     private const uint ServiceWin32OwnProcess = 0x00000010;
     private const uint ServiceAutoStart = 0x00000002;
@@ -47,6 +61,94 @@ internal static class WindowsServiceHelper
     {
         public IntPtr lpServiceName;
         public IntPtr lpServiceProc;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct QueryServiceConfigStruct
+    {
+        public uint dwServiceType;
+        public uint dwStartType;
+        public uint dwErrorControl;
+        public IntPtr lpBinaryPathName;
+        public IntPtr lpLoadOrderGroup;
+        public uint dwTagId;
+        public IntPtr lpDependencies;
+        public IntPtr lpServiceStartName;
+        public IntPtr lpDisplayName;
+    }
+
+    public static WinServiceState QueryService(string serviceName, bool readConfig = false)
+    {
+        IntPtr scm = OpenSCManagerW(null, null, ScManagerConnect);
+        if (scm == IntPtr.Zero)
+        {
+            return default;
+        }
+
+        try
+        {
+            uint access = ServiceQueryStatus | (readConfig ? ServiceQueryConfig : 0);
+            IntPtr svc = OpenServiceW(scm, serviceName, access);
+            if (svc == IntPtr.Zero)
+            {
+                return default;
+            }
+
+            try
+            {
+                bool running = false;
+                bool startPending = false;
+                bool stopPending = false;
+                if (QueryServiceStatus(svc, out ServiceStatus st))
+                {
+                    running = st.dwCurrentState == ServiceRunning;
+                    startPending = st.dwCurrentState == ServiceStartPending;
+                    stopPending = st.dwCurrentState == ServiceStopPending;
+                }
+
+                bool autoStart = false;
+                string? binaryPath = null;
+                if (readConfig)
+                {
+                    QueryServiceConfigW(svc, IntPtr.Zero, 0, out uint needed);
+                    if (needed > 0)
+                    {
+                        IntPtr buf = Marshal.AllocHGlobal((int)needed);
+                        try
+                        {
+                            if (QueryServiceConfigW(svc, buf, needed, out _))
+                            {
+                                var cfg = Marshal.PtrToStructure<QueryServiceConfigStruct>(buf);
+                                autoStart = cfg.dwStartType == ServiceAutoStart;
+                                binaryPath = cfg.lpBinaryPathName != IntPtr.Zero
+                                    ? Marshal.PtrToStringUni(cfg.lpBinaryPathName)
+                                    : null;
+                            }
+                        }
+                        finally
+                        {
+                            Marshal.FreeHGlobal(buf);
+                        }
+                    }
+                }
+
+                return new WinServiceState(
+                    Installed: true,
+                    Running: running,
+                    StartPending: startPending,
+                    StopPending: stopPending,
+                    AutoStart: autoStart,
+                    BinaryPath: binaryPath);
+            }
+            finally
+            {
+                CloseServiceHandle(svc);
+            }
+        }
+        finally
+        {
+            CloseServiceHandle(scm);
+        }
     }
 
     private delegate void ServiceMainCallback(uint dwArgc, IntPtr lpszArgv);
@@ -352,6 +454,12 @@ internal static class WindowsServiceHelper
 
     [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern bool StartServiceCtrlDispatcherW([In] ServiceTableEntry[] lpServiceStartTable);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool QueryServiceStatus(IntPtr hService, out ServiceStatus lpServiceStatus);
+
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool QueryServiceConfigW(IntPtr hService, IntPtr lpServiceConfig, uint cbBufSize, out uint pcbBytesNeeded);
 
     [DllImport("advapi32.dll", SetLastError = true)]
     private static extern bool CloseServiceHandle(IntPtr hSCObject);

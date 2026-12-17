@@ -21,10 +21,20 @@ public static class CliPaths
     public static string DataDir => Path.Combine(RootDir, "data");
     public static string StrategiesDir => Path.Combine(RootDir, "strategies");
     public static string StrategiesJsonPath => Path.Combine(DataDir, "flowseal-strategies.json");
-    public static string ConfigPath => Path.Combine(RootDir, "zfk-cli-config.json");
+    public static string ConfigPath => Path.Combine(DataDir, "zfk-cli-config.json");
+    public static string LegacyConfigPath => Path.Combine(RootDir, "zfk-cli-config.json");
     public static string WinwsExePath => Path.Combine(BinDir, "winws.exe");
     public static string Winws2ExePath => Path.Combine(BinDir, "winws2.exe");
     public static bool HasAnyWinwsEngine => File.Exists(Winws2ExePath) || File.Exists(WinwsExePath);
+    public static string WarpBinDir => Path.Combine(BinDir, "warp");
+    public static string UsqueDir => Path.Combine(WarpBinDir, "usque");
+    public static string UsqueExePath => Path.Combine(UsqueDir, "usque.exe");
+    public static string AmneziaWgDir => Path.Combine(WarpBinDir, "amneziawg");
+    public static string AmneziaWgExePath => Path.Combine(AmneziaWgDir, "amneziawg.exe");
+    public static string WarpDataDir => Path.Combine(DataDir, "warp");
+    public static string WarpUsqueConfigPath => Path.Combine(WarpDataDir, "usque-config.json");
+    public static string WarpAmneziaConfigPath => Path.Combine(WarpDataDir, "ZapretFK_AWG.conf");
+    public static string AwsGameIpsetPath => Path.Combine(ListsDir, "ipset-aws-game.txt");
     public static string HostsFilePath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.Windows),
         "System32", "drivers", "etc", "hosts");
@@ -56,6 +66,14 @@ public static class CliPaths
     }
 
     public static void EnsureDirectories() => EnsureRuntimeEnvironment();
+
+    public static void EnsureWarpDirectories()
+    {
+        Directory.CreateDirectory(WarpBinDir);
+        Directory.CreateDirectory(UsqueDir);
+        Directory.CreateDirectory(AmneziaWgDir);
+        Directory.CreateDirectory(WarpDataDir);
+    }
 
     public static void EnsureRuntimeEnvironment(Action<string, LogLevel>? log = null)
     {
@@ -108,6 +126,26 @@ public static class CliPaths
         }
     }
 
+    private const string DefaultCuratedExtraDomains =
+        "fortnite.com\namazonaws.com\nawsglobalaccelerator.com\ncloudfront.net\n" +
+        "eac-cdn.com\neasy.ac\neasyanticheat.net\n" +
+        "epicgames-download1.akamaized.net\nepicgames-download2.akamaized.net\n" +
+        "epicgames-download3.akamaized.net\nepicgames-download4.akamaized.net\n" +
+        "fortnite-vod.akamaized.net\n" +
+        "cloudflarewarp.com\ncloudflare-quic.com\none.one.one.one\n" +
+        "dns.adguard-dns.com\ndns.adguard.com\nookla.com\nspeed.cloudflare.com\n" +
+        "rutracker.org\nrutracker.net\nrutracker.nl\nt-ru.org\nrutor.info\nrutor.is\n" +
+        "tenor.com\ngiphy.com\nttvnw.net\nroblox.com\nrbxcdn.com\nrocketleague.com\n";
+
+    private const string DefaultAwsGameIpsetContent =
+        "# AWS EC2 & GameLift EU / Global Accelerator subnets (Fortnite Match & Beacon UDP)\n" +
+        "18.156.0.0/14\n18.184.0.0/15\n18.192.0.0/14\n" +
+        "3.64.0.0/12\n3.120.0.0/13\n35.156.0.0/14\n" +
+        "52.28.0.0/14\n52.57.0.0/16\n52.58.0.0/15\n54.93.0.0/16\n" +
+        "13.36.0.0/14\n13.53.0.0/16\n15.160.0.0/15\n16.16.0.0/14\n" +
+        "18.130.0.0/15\n51.20.0.0/15\n52.16.0.0/14\n52.47.0.0/16\n" +
+        "99.80.0.0/15\n166.117.0.0/16\n";
+
     private static void SeedDefaultListsIfMissing()
     {
         var fallbackDefaults = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
@@ -115,12 +153,15 @@ public static class CliPaths
             ["list-general-user.txt"] = "# Never leave this file empty\ndomain.example.abc\n",
             ["list-exclude-user.txt"] = "domain.example.abc\n",
             ["ipset-all.txt"] = "203.0.113.113/32\n",
+            ["ipset-aws-game.txt"] = DefaultAwsGameIpsetContent,
             ["ipset-exclude-user.txt"] = "203.0.113.113/32\n",
             ["list-general.txt"] =
                 "discord.com\ndiscord.gg\ndiscordapp.com\ndiscordapp.net\ndiscord.media\ndis.gd\n" +
                 "youtube.com\nyoutu.be\ngooglevideo.com\nytimg.com\nggpht.com\n" +
-                "epicgames.com\nroblox.com\nrocketleague.com\ncloudflare.com\n",
-            ["list-exclude.txt"] = "*.ru\n*.su\nyandex.ru\nvk.com\nmail.ru\n",
+                "cloudflareclient.com\ncloudflare-dns.com\n" +
+                DefaultCuratedExtraDomains +
+                "speedtest.net\nwww.speedtest.net\nc.speedtest.net\ncdnst.net\nooklaserver.net\nspeedtestcustom.com\nusbrowserspeed.com\n",
+            ["list-exclude.txt"] = "*.ru\n*.su\n*.xn--p1ai\nyandex.ru\nvk.com\nmail.ru\nepicgames.com\nepicgames.dev\nsteampowered.com\nsteamcommunity.com\nsteamstatic.com\n",
             ["ipset-exclude.txt"] = "127.0.0.0/8\n10.0.0.0/8\n172.16.0.0/12\n192.168.0.0/16\n"
         };
 
@@ -130,6 +171,43 @@ public static class CliPaths
             if (!File.Exists(dst) || (file == "list-general-user.txt" && new FileInfo(dst).Length == 0))
             {
                 File.WriteAllText(dst, content);
+            }
+        }
+
+        string generalListPath = Path.Combine(ListsDir, "list-general.txt");
+        if (File.Exists(generalListPath))
+        {
+            try
+            {
+                string currentGeneral = File.ReadAllText(generalListPath);
+                if (!currentGeneral.Contains("cdnst.net", StringComparison.OrdinalIgnoreCase))
+                {
+                    MergeMissingLinesIntoFile(
+                        generalListPath,
+                        "speedtest.net\nwww.speedtest.net\nc.speedtest.net\ncdnst.net\nooklaserver.net\nspeedtestcustom.com\nusbrowserspeed.com\n");
+                }
+                if (!currentGeneral.Contains("rutracker.org", StringComparison.OrdinalIgnoreCase))
+                {
+                    MergeMissingLinesIntoFile(generalListPath, DefaultCuratedExtraDomains);
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        if (File.Exists(AwsGameIpsetPath))
+        {
+            try
+            {
+                string currentAwsIpset = File.ReadAllText(AwsGameIpsetPath);
+                if (!currentAwsIpset.Contains("18.156.0.0/14", StringComparison.OrdinalIgnoreCase))
+                {
+                    MergeMissingLinesIntoFile(AwsGameIpsetPath, DefaultAwsGameIpsetContent);
+                }
+            }
+            catch
+            {
             }
         }
     }

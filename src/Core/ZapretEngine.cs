@@ -28,7 +28,8 @@ public readonly record struct ZapretStatus(
     string ForeignPath,
     string InstalledStrategy,
     bool WinwsExists,
-    bool QuicBlocked);
+    bool QuicBlocked,
+    bool WarpActive = false);
 
 public sealed class ZapretEngine : IDisposable
 {
@@ -37,13 +38,26 @@ public sealed class ZapretEngine : IDisposable
     public const string QuicFirewallRuleName = "Zapret_Block_QUIC_UDP443";
     public const string AutostartTaskName = "ZapretFK_Autostart";
 
-    private static readonly string[] VpnProcessNames =
+    private static readonly string[] ActiveDpiConflictProcessNames =
     [
-        "happ", "happd", "happservice", "amneziavpn", "amnezia-vpn", "amneziavpn-service", "amneziawg", "amnezia",
-        "wireguard", "wireguard-ui", "wg-tray", "openvpn", "openvpn-gui",
-        "warp-svc", "cloudflare-warp", "outline", "xray", "sing-box",
-        "v2rayn", "v2ray", "clash-verge", "clash", "nekobox", "nekoray",
-        "hiddify", "hiddify-cli", "tun2socks", "goodbyedpi", "bye_dpi", "spoofdpi"
+        "goodbyedpi", "bye_dpi", "spoofdpi"
+    ];
+
+    private static readonly (string Prefix, string Label)[] ProxyVpnClientProcesses =
+    [
+        ("happ", "Happ Proxy"),
+        ("xray", "Xray Proxy"),
+        ("sing-box", "Sing-box Proxy"),
+        ("clash", "Clash Proxy"),
+        ("v2ray", "V2Ray Proxy"),
+        ("nekobox", "NekoBox Proxy"),
+        ("nekoray", "NekoRay Proxy"),
+        ("hiddify", "Hiddify Proxy")
+    ];
+
+    private static readonly string[] WarpProcessNames =
+    [
+        "usque"
     ];
 
     private static readonly Regex TunnelAdapterRegex = new(
@@ -70,6 +84,8 @@ public sealed class ZapretEngine : IDisposable
     private bool _isTransientChild;
     private Dictionary<string, string>? _cachedStrategies;
     private DateTime _strategiesLoadedUtc;
+    private static bool? _cachedQuicBlocked;
+    private static long _quicCachedTick;
 
     public void InvalidateStrategiesCache()
     {
@@ -96,7 +112,7 @@ public sealed class ZapretEngine : IDisposable
                     {
                         if (prop.Value.ValueKind == JsonValueKind.String)
                         {
-                            result[prop.Name] = prop.Value.GetString() ?? string.Empty;
+                            result[CliConfig.NormalizeStrategyName(prop.Name)] = prop.Value.GetString() ?? string.Empty;
                         }
                     }
                 }
@@ -111,7 +127,24 @@ public sealed class ZapretEngine : IDisposable
         return result;
     }
 
-    public List<string> GetStrategyNames() => LoadStrategies().Keys.ToList();
+    public List<string> GetStrategyNames()
+    {
+        List<string> names = LoadStrategies().Keys.ToList();
+        names.Sort(CompareStrategyNames);
+        return names;
+    }
+
+    private static int CompareStrategyNames(string a, string b)
+    {
+        try
+        {
+            return StrCmpLogicalW($"{a}.bat", $"{b}.bat");
+        }
+        catch
+        {
+            return string.Compare($"{a}.bat", $"{b}.bat", StringComparison.OrdinalIgnoreCase);
+        }
+    }
 
     public static void ApplyIpSetMode(int ipSetMode)
     {
@@ -205,23 +238,20 @@ public sealed class ZapretEngine : IDisposable
     {
         ApplyIpSetMode(ipSetMode);
 
-        // Excluded game ports protect Fortnite (7000-9200), Rocket League (7000-9000), Steam (27000-27055)
-        string gfTcp = (gameFilterMode == 1 || gameFilterMode == 2) ? "1024-65535" : "12";
-        string gfUdp = (gameFilterMode == 1 || gameFilterMode == 3) ? "1024-6999,9201-26999,27060-49999" : "12";
-        string gfAny = gameFilterMode switch
-        {
-            1 or 2 => gfTcp,
-            3 => gfUdp,
-            _ => "12"
-        };
-
         Dictionary<string, string> strategies = LoadStrategies();
-        if (!strategies.TryGetValue(strategyName, out string? rawCmd) || string.IsNullOrWhiteSpace(rawCmd))
+        string normalizedName = CliConfig.NormalizeStrategyName(strategyName);
+        if ((!strategies.TryGetValue(strategyName, out string? rawCmd) || string.IsNullOrWhiteSpace(rawCmd)) &&
+            (!strategies.TryGetValue(normalizedName, out rawCmd) || string.IsNullOrWhiteSpace(rawCmd)))
         {
-            if (!strategies.TryGetValue("general (ALT11)", out rawCmd) &&
-                !strategies.TryGetValue("general", out rawCmd))
+            string? aliasKey = strategies.Keys.FirstOrDefault(k => CliConfig.StrategyNamesEqual(k, strategyName));
+            if (aliasKey == null || !strategies.TryGetValue(aliasKey, out rawCmd) || string.IsNullOrWhiteSpace(rawCmd))
             {
-                return (CliPaths.WinwsExePath, [], false);
+                if (!strategies.TryGetValue("general (ALT11)", out rawCmd) &&
+                    !strategies.TryGetValue("general ALT11", out rawCmd) &&
+                    !strategies.TryGetValue("general", out rawCmd))
+                {
+                    return (CliPaths.WinwsExePath, [], false);
+                }
             }
         }
 
@@ -229,17 +259,17 @@ public sealed class ZapretEngine : IDisposable
         string exePath = isV2 ? CliPaths.Winws2ExePath : CliPaths.WinwsExePath;
 
         (string ytOpts, string ytProf) = ResolveYoutubeWsVars(youtubeWsMode);
-
-        string expanded = rawCmd
-            .Replace("%YoutubeWSOptions%", ytOpts, StringComparison.Ordinal)
-            .Replace("%YoutubeWSProfile%", ytProf, StringComparison.Ordinal)
-            .Replace("%BIN%", CliPaths.BinDir + Path.DirectorySeparatorChar, StringComparison.Ordinal)
-            .Replace("%LISTS%", CliPaths.ListsDir + Path.DirectorySeparatorChar, StringComparison.Ordinal)
-            .Replace("%LUA%", CliPaths.LuaDir + Path.DirectorySeparatorChar, StringComparison.Ordinal)
-            .Replace("%GameFilterTCP%", gfTcp, StringComparison.Ordinal)
-            .Replace("%GameFilterUDP%", gfUdp, StringComparison.Ordinal)
-            .Replace("%GameFilter%", gfAny, StringComparison.Ordinal)
-            .Replace("\\\"", "\"", StringComparison.Ordinal);
+        string vpnExcludePath = WriteActiveVpnExcludeFile();
+        string expanded = ExpandStrategyCommand(
+            rawCmd,
+            gameFilterMode,
+            ytOpts,
+            ytProf,
+            CliPaths.BinDir + Path.DirectorySeparatorChar,
+            CliPaths.ListsDir + Path.DirectorySeparatorChar,
+            CliPaths.LuaDir + Path.DirectorySeparatorChar,
+            vpnExcludePath,
+            isV2);
 
         List<string> args = ParseCommandLine(expanded);
         if (isV2 && args.Count > 0 && !string.Equals(args[0], "--chdir", StringComparison.OrdinalIgnoreCase))
@@ -250,49 +280,121 @@ public sealed class ZapretEngine : IDisposable
         return (exePath, args, isV2);
     }
 
-    public async Task<ZapretStatus> GetStatusAsync()
+    private const string FortniteAwsUdpPorts = "9000-9200,15000-15200";
+
+    private static string ExpandStrategyCommand(
+        string rawCmd,
+        int gameFilterMode,
+        string ytOpts,
+        string ytProf,
+        string binDirToken,
+        string listsDirToken,
+        string luaDirToken,
+        string? vpnExcludePath,
+        bool isV2)
+    {
+        // Excluded game ports protect Rocket League (7000-9000), Steam (27000-27055);
+        // Fortnite AWS beacon/match UDP ports (9000-9200, 15000-15200) use dedicated TTL-bounded AWS desync below.
+        string gfTcp = (gameFilterMode == 1 || gameFilterMode == 2) ? "1024-65535" : "12";
+        string gfUdp = (gameFilterMode == 1 || gameFilterMode == 3) ? "1024-6999,9201-26999,27060-49999" : "12";
+        string gfAny = gameFilterMode switch
+        {
+            1 or 2 => gfTcp,
+            3 => gfUdp,
+            _ => "12"
+        };
+
+        string expanded = rawCmd
+            .Replace("%YoutubeWSOptions%", ytOpts, StringComparison.Ordinal)
+            .Replace("%YoutubeWSProfile%", ytProf, StringComparison.Ordinal)
+            .Replace("%BIN%", binDirToken, StringComparison.Ordinal)
+            .Replace("%LISTS%", listsDirToken, StringComparison.Ordinal)
+            .Replace("%LUA%", luaDirToken, StringComparison.Ordinal)
+            .Replace("%GameFilterTCP%", gfTcp, StringComparison.Ordinal)
+            .Replace("%GameFilterUDP%", gfUdp, StringComparison.Ordinal)
+            .Replace("%GameFilter%", gfAny, StringComparison.Ordinal)
+            .Replace("\\\"", "\"", StringComparison.Ordinal);
+
+        if (!string.IsNullOrEmpty(vpnExcludePath))
+        {
+            string userExcludeToken = $"--ipset-exclude=\"{listsDirToken}ipset-exclude-user.txt\"";
+            if (expanded.Contains(userExcludeToken, StringComparison.OrdinalIgnoreCase))
+            {
+                expanded = expanded.Replace(
+                    userExcludeToken,
+                    $"{userExcludeToken} --ipset-exclude=\"{vpnExcludePath}\"",
+                    StringComparison.OrdinalIgnoreCase);
+            }
+        }
+
+        if (isV2 && expanded.Contains("--wf-udp-out=", StringComparison.OrdinalIgnoreCase))
+        {
+            expanded = Regex.Replace(
+                expanded,
+                @"--wf-udp-out=([^\s]+)",
+                m => m.Groups[1].Value.Contains("9000-9200", StringComparison.Ordinal)
+                    ? m.Value
+                    : $"--wf-udp-out={FortniteAwsUdpPorts},{m.Groups[1].Value}",
+                RegexOptions.IgnoreCase);
+
+            string excludeClause = expanded.Contains("--template=i", StringComparison.OrdinalIgnoreCase)
+                ? "--import=i"
+                : $"--ipset-exclude=\"{listsDirToken}ipset-exclude.txt\" --ipset-exclude=\"{listsDirToken}ipset-exclude-user.txt\"";
+
+            string fortniteProfile =
+                $"--name=\"Fortnite AWS UDP\" --filter-udp={FortniteAwsUdpPorts} " +
+                $"--ipset=\"{listsDirToken}ipset-aws-game.txt\" {excludeClause} --out-range=-n6 --payload=all " +
+                "--lua-desync=fake:blob=ACTIVE_GAME:ip_autottl=-2,3-20:ip_ttl=8:repeats=10:payload=all";
+
+            const string gfUdpMarker = "--name=\"GameFilter UDP\"";
+            if (expanded.Contains(gfUdpMarker, StringComparison.Ordinal))
+            {
+                expanded = expanded.Replace(
+                    gfUdpMarker,
+                    $"{fortniteProfile}  --new  {gfUdpMarker}",
+                    StringComparison.Ordinal);
+            }
+            else
+            {
+                expanded = $"{expanded}  --new  {fortniteProfile}";
+            }
+        }
+
+        return expanded;
+    }
+
+    public Task<ZapretStatus> GetStatusAsync(bool forceRefresh = false)
     {
         CliPaths.EnsureRuntimeEnvironment();
 
-        Task<CmdResult> qZapret = ProcessHelper.RunHiddenAsync("sc.exe", $"query {ServiceName}", 2000);
-        Task<CmdResult> qZapretDy = ProcessHelper.RunHiddenAsync("sc.exe", "query zapret-discord-youtube", 2000);
-        Task<CmdResult> qWinws = ProcessHelper.RunHiddenAsync("sc.exe", "query winws", 2000);
-        Task<CmdResult> qWinws2 = ProcessHelper.RunHiddenAsync("sc.exe", "query winws2", 2000);
-        Task<CmdResult> qZapretDisc = ProcessHelper.RunHiddenAsync("sc.exe", "query zapret-discord", 2000);
-        Task<CmdResult> qWinDivert = ProcessHelper.RunHiddenAsync("sc.exe", "query WinDivert", 2000);
-        Task<CmdResult> qWinDivert14 = ProcessHelper.RunHiddenAsync("sc.exe", "query WinDivert14", 2000);
-        Task<CmdResult> qWinDivert64 = ProcessHelper.RunHiddenAsync("sc.exe", "query WinDivert64", 2000);
-        Task<CmdResult> qQuic = ProcessHelper.RunHiddenAsync("netsh.exe", $"advfirewall firewall show rule name=\"{QuicFirewallRuleName}\"", 2000);
+        WinServiceState qZapret = WindowsServiceHelper.QueryService(ServiceName);
+        WinServiceState qZapretDy = WindowsServiceHelper.QueryService("zapret-discord-youtube");
+        WinServiceState qWinws = WindowsServiceHelper.QueryService("winws");
+        WinServiceState qWinws2 = WindowsServiceHelper.QueryService("winws2");
+        WinServiceState qZapretDisc = WindowsServiceHelper.QueryService("zapret-discord");
+        WinServiceState qWinDivert = WindowsServiceHelper.QueryService("WinDivert");
+        WinServiceState qWinDivert14 = WindowsServiceHelper.QueryService("WinDivert14");
+        WinServiceState qWinDivert64 = WindowsServiceHelper.QueryService("WinDivert64");
 
-        await Task.WhenAll(qZapret, qZapretDy, qWinws, qWinws2, qZapretDisc, qWinDivert, qWinDivert14, qWinDivert64, qQuic).ConfigureAwait(false);
+        bool svcInstalled = qZapret.Installed;
+        bool svcRunning = qZapret.IsActive ||
+                          qZapretDy.IsActive ||
+                          qWinws.IsActive ||
+                          qWinws2.IsActive ||
+                          qZapretDisc.IsActive;
+        bool winDivertLoaded = qWinDivert.IsActive ||
+                               qWinDivert14.IsActive ||
+                               qWinDivert64.IsActive;
 
-        static bool IsRunning(CmdResult r) =>
-            r.StdOut.Contains("RUNNING", StringComparison.OrdinalIgnoreCase) ||
-            r.StdOut.Contains("START_PENDING", StringComparison.OrdinalIgnoreCase);
-
-        bool svcInstalled = qZapret.Result.StdOut.Contains("SERVICE_NAME", StringComparison.OrdinalIgnoreCase) || qZapret.Result.Ok;
-        bool svcRunning = IsRunning(qZapret.Result) ||
-                          IsRunning(qZapretDy.Result) ||
-                          IsRunning(qWinws.Result) ||
-                          IsRunning(qWinws2.Result) ||
-                          IsRunning(qZapretDisc.Result);
-        bool winDivertLoaded = IsRunning(qWinDivert.Result) ||
-                               IsRunning(qWinDivert14.Result) ||
-                               IsRunning(qWinDivert64.Result);
-
-        (bool foreignZapret, string foreignPath) = await CheckForeignZapretAsync().ConfigureAwait(false);
+        (bool foreignZapret, string foreignPath) = CheckForeignZapret();
         bool procRunning = (_child != null && !_child.HasExited) || (!foreignZapret && HasRunningWinwsProcess());
         bool ourSvcRunning = svcRunning && !foreignZapret;
 
-        (bool vpnActive, string vpnReason) = DetectVpnConflict();
+        (bool vpnActive, string vpnReason, bool warpActive) = DetectVpnConflict();
         string installedStrategy = ReadInstalledServiceStrategy();
-        string quicOut = qQuic.Result.StdOut;
-        bool quicBlocked = qQuic.Result.Ok &&
-                           quicOut.Contains(QuicFirewallRuleName, StringComparison.OrdinalIgnoreCase) &&
-                           !quicOut.Contains("Enabled:                              No", StringComparison.OrdinalIgnoreCase) &&
-                           !quicOut.Contains("Включен:                              Нет", StringComparison.OrdinalIgnoreCase);
+        bool quicBlocked = GetQuicFirewallBlockedCached(forceRefresh);
 
-        return new ZapretStatus(
+        return Task.FromResult(new ZapretStatus(
             svcInstalled && !foreignZapret,
             ourSvcRunning,
             procRunning || ourSvcRunning,
@@ -304,7 +406,37 @@ public sealed class ZapretEngine : IDisposable
             foreignPath,
             installedStrategy,
             CliPaths.HasAnyWinwsEngine,
-            quicBlocked);
+            quicBlocked,
+            warpActive));
+    }
+
+    private static bool GetQuicFirewallBlockedCached(bool forceRefresh)
+    {
+        long now = Environment.TickCount64;
+        if (!forceRefresh && _cachedQuicBlocked.HasValue && now - _quicCachedTick < 4000)
+        {
+            return _cachedQuicBlocked.Value;
+        }
+
+        try
+        {
+            CmdResult qQuic = ProcessHelper.RunHiddenAsync(
+                "netsh.exe",
+                $"advfirewall firewall show rule name=\"{QuicFirewallRuleName}\"",
+                1800).GetAwaiter().GetResult();
+            string quicOut = qQuic.StdOut;
+            bool quicBlocked = qQuic.Ok &&
+                               quicOut.Contains(QuicFirewallRuleName, StringComparison.OrdinalIgnoreCase) &&
+                               !quicOut.Contains("Enabled:                              No", StringComparison.OrdinalIgnoreCase) &&
+                               !quicOut.Contains("Включен:                              Нет", StringComparison.OrdinalIgnoreCase);
+            _cachedQuicBlocked = quicBlocked;
+            _quicCachedTick = now;
+            return quicBlocked;
+        }
+        catch
+        {
+            return _cachedQuicBlocked ?? false;
+        }
     }
 
     private static bool HasRunningWinwsProcess()
@@ -325,7 +457,10 @@ public sealed class ZapretEngine : IDisposable
         return all;
     }
 
-    public async Task<(bool HasForeign, string ForeignPath)> CheckForeignZapretAsync()
+    public Task<(bool HasForeign, string ForeignPath)> CheckForeignZapretAsync()
+        => Task.FromResult(CheckForeignZapret());
+
+    public (bool HasForeign, string ForeignPath) CheckForeignZapret()
     {
         string ourWinwsFull = NormalizePathSafe(CliPaths.WinwsExePath);
         string ourWinws2Full = NormalizePathSafe(CliPaths.Winws2ExePath);
@@ -361,19 +496,15 @@ public sealed class ZapretEngine : IDisposable
         {
             try
             {
-                using RegistryKey? key = Registry.LocalMachine.OpenSubKey($@"SYSTEM\CurrentControlSet\Services\{svcName}");
-                string? imagePath = key?.GetValue("ImagePath")?.ToString();
-                string? exePath = ExtractExePathFromImagePath(imagePath);
+                WinServiceState svc = WindowsServiceHelper.QueryService(svcName, readConfig: true);
+                if (!svc.Installed) continue;
+                string? exePath = ExtractExePathFromImagePath(svc.BinaryPath);
                 if (string.IsNullOrWhiteSpace(exePath)) continue;
 
                 string normalized = NormalizePathSafe(exePath);
                 if (IsOurEnginePath(normalized)) continue;
 
-                CmdResult q = await ProcessHelper.RunHiddenAsync("sc.exe", $"query {svcName}", 1800).ConfigureAwait(false);
-                bool svcRunning = q.StdOut.Contains("RUNNING", StringComparison.OrdinalIgnoreCase) ||
-                                  q.StdOut.Contains("START_PENDING", StringComparison.OrdinalIgnoreCase);
-
-                if (svcRunning || File.Exists(exePath))
+                if (svc.IsActive || File.Exists(exePath))
                 {
                     return (true, exePath);
                 }
@@ -414,7 +545,7 @@ public sealed class ZapretEngine : IDisposable
                 await Task.Delay(100).ConfigureAwait(false);
             }
 
-            return (true, "Сторонний Zapret остановлен, управление передано Zapret FK CLI.");
+            return (true, "Сторонний Zapret остановлен, управление передано Zapret FK");
         }
         catch (Exception ex)
         {
@@ -426,14 +557,22 @@ public sealed class ZapretEngine : IDisposable
     {
         CliPaths.EnsureRuntimeEnvironment();
 
-        if (!CliPaths.HasAnyWinwsEngine)
+        EnvironmentHealthReport env = await SystemNetworkService.InspectEnvironmentAsync(checkDefender: false).ConfigureAwait(false);
+        string? envError = SystemNetworkService.FormatBlockingReason(env);
+        if (envError != null)
         {
-            return (false, $"Не найден winws2.exe / winws.exe в {CliPaths.BinDir}");
+            return (false, envError);
         }
 
         if (!ProcessHelper.IsAdministrator())
         {
-            return (false, "Требуются права Администратора (перезапустите через ZapretFK.bat).");
+            return (false, "Требуются права администратора.");
+        }
+
+        (bool hasForeign, _) = CheckForeignZapret();
+        if (hasForeign)
+        {
+            return (false, "Работает сторонний Zapret — нажмите Y (Взять управление), чтобы перехватить.");
         }
 
         (string engineExe, List<string> argsList, _) = BuildWinwsLaunch(
@@ -456,9 +595,15 @@ public sealed class ZapretEngine : IDisposable
 
         await SystemNetworkService.EnsureTcpTimestampsAsync().ConfigureAwait(false);
 
-        if (cfg.DisableQuic)
+        (bool vpnActiveBefore, _, bool warpActiveBefore) = DetectVpnConflict();
+        if (cfg.DisableQuic && !vpnActiveBefore && !warpActiveBefore)
         {
             await SetQuicFirewallRuleAsync(true).ConfigureAwait(false);
+        }
+        else if (vpnActiveBefore || warpActiveBefore)
+        {
+            // Keep UDP 443 open while Amnezia/VPN/WARP is active so Zapret firewall block doesn't kill the tunnel.
+            await SetQuicFirewallRuleAsync(false).ConfigureAwait(false);
         }
 
         if (asService)
@@ -494,7 +639,7 @@ public sealed class ZapretEngine : IDisposable
                     if (snap.ServiceRunning)
                     {
                         await ProcessHelper.RunHiddenAsync("schtasks.exe", $"/Delete /TN \"{AutostartTaskName}\" /F", 2000).ConfigureAwait(false);
-                        return (true, $"Zapret запущен: {cfg.ActiveStrategy}, автозапуск вкл.");
+                        return (true, $"Zapret запущен: {CliConfig.FormatStrategyDisplayName(cfg.ActiveStrategy)}");
                     }
                     await Task.Delay(250).ConfigureAwait(false);
                 }
@@ -518,16 +663,36 @@ public sealed class ZapretEngine : IDisposable
                             await EnsureFallbackAutostartTaskAsync().ConfigureAwait(false);
                         }
                     }
-                    return (true, $"Zapret запущен в фоне: {cfg.ActiveStrategy}");
+                    return (true, $"Zapret запущен: {CliConfig.FormatStrategyDisplayName(cfg.ActiveStrategy)}");
                 }
             }
+
+            try
+            {
+                if (_child != null)
+                {
+                    try { if (_isTransientChild && !_child.HasExited) _child.Kill(true); } catch { }
+                    _child.Dispose();
+                    _child = null;
+                }
+            }
+            catch { }
         }
 
-        return (false, $"Не удалось запустить {Path.GetFileName(engineExe)} (проверьте права администратора или антивирус).");
+        return (false, env.IsAsciiPath
+            ? $"Не удалось запустить {Path.GetFileName(engineExe)}."
+            : $"Не удалось запустить {Path.GetFileName(engineExe)} (возможна проблема из-за кириллицы в пути к папке).");
     }
 
     private bool StartDirectWinwsProcess(string engineExePath, List<string> argsList, bool transient)
     {
+        if (_child != null)
+        {
+            try { if (_isTransientChild && !_child.HasExited) _child.Kill(true); } catch { }
+            _child.Dispose();
+            _child = null;
+        }
+
         var psi = new ProcessStartInfo
         {
             FileName = engineExePath,
@@ -609,11 +774,11 @@ public sealed class ZapretEngine : IDisposable
 
             string okMsg = removeService
                 ? (driverUnloaded
-                    ? "Zapret и драйвер WinDivert выключены, автозапуск удалён."
-                    : "Zapret остановлен, но драйвер WinDivert ещё удерживается системой.")
+                    ? "Zapret полностью выключен"
+                    : "Zapret выключен, WinDivert выгружается")
                 : (driverUnloaded
-                    ? "Zapret и драйвер WinDivert остановлены."
-                    : "Процессы winws остановлены, драйвер WinDivert ещё выгружается.");
+                    ? "Zapret полностью остановлен"
+                    : "Zapret остановлен, WinDivert выгружается");
             return (true, okMsg);
         }
         catch (Exception ex)
@@ -628,37 +793,49 @@ public sealed class ZapretEngine : IDisposable
 
         for (int attempt = 0; attempt < 6; attempt++)
         {
-            await Task.WhenAll(
-                drivers.Select(d => ProcessHelper.RunHiddenAsync("sc.exe", $"stop {d}", 2500))
-            ).ConfigureAwait(false);
+            string[] activeDrivers = drivers
+                .Where(d =>
+                {
+                    WinServiceState st = WindowsServiceHelper.QueryService(d);
+                    return st.Installed && (st.Running || st.StartPending || st.StopPending);
+                })
+                .ToArray();
 
-            CmdResult[] states = await Task.WhenAll(
-                drivers.Select(d => ProcessHelper.RunHiddenAsync("sc.exe", $"query {d}", 1500))
-            ).ConfigureAwait(false);
-
-            bool anyActive = states.Any(r =>
-                r.StdOut.Contains("RUNNING", StringComparison.OrdinalIgnoreCase) ||
-                r.StdOut.Contains("STOP_PENDING", StringComparison.OrdinalIgnoreCase));
-
-            if (!anyActive)
+            if (activeDrivers.Length == 0)
             {
                 if (deleteDriverServices)
                 {
-                    await Task.WhenAll(
-                        drivers.Select(d => ProcessHelper.RunHiddenAsync("sc.exe", $"delete {d}", 2000))
-                    ).ConfigureAwait(false);
+                    string[] installedDrivers = drivers
+                        .Where(d => WindowsServiceHelper.QueryService(d).Installed)
+                        .ToArray();
+                    if (installedDrivers.Length > 0)
+                    {
+                        await Task.WhenAll(
+                            installedDrivers.Select(d => ProcessHelper.RunHiddenAsync("sc.exe", $"delete {d}", 2000))
+                        ).ConfigureAwait(false);
+                    }
                 }
                 return true;
             }
 
-            await Task.Delay(220).ConfigureAwait(false);
+            await Task.WhenAll(
+                activeDrivers.Select(d => ProcessHelper.RunHiddenAsync("sc.exe", $"stop {d}", 2500))
+            ).ConfigureAwait(false);
+
+            await Task.Delay(180).ConfigureAwait(false);
         }
 
         if (deleteDriverServices)
         {
-            await Task.WhenAll(
-                drivers.Select(d => ProcessHelper.RunHiddenAsync("sc.exe", $"delete {d}", 2000))
-            ).ConfigureAwait(false);
+            string[] installedDrivers = drivers
+                .Where(d => WindowsServiceHelper.QueryService(d).Installed)
+                .ToArray();
+            if (installedDrivers.Length > 0)
+            {
+                await Task.WhenAll(
+                    installedDrivers.Select(d => ProcessHelper.RunHiddenAsync("sc.exe", $"delete {d}", 2000))
+                ).ConfigureAwait(false);
+            }
         }
 
         return false;
@@ -667,12 +844,19 @@ public sealed class ZapretEngine : IDisposable
     public static async Task<bool> SetQuicFirewallRuleAsync(bool block)
     {
         await ProcessHelper.RunHiddenAsync("netsh.exe", $"advfirewall firewall delete rule name=\"{QuicFirewallRuleName}\"", 3000).ConfigureAwait(false);
-        if (!block) return true;
+        if (!block)
+        {
+            _cachedQuicBlocked = false;
+            _quicCachedTick = Environment.TickCount64;
+            return true;
+        }
 
         CmdResult r = await ProcessHelper.RunHiddenAsync(
             "netsh.exe",
             $"advfirewall firewall add rule name=\"{QuicFirewallRuleName}\" dir=out action=block protocol=UDP remoteport=443 enable=yes profile=any",
             3000).ConfigureAwait(false);
+        _cachedQuicBlocked = r.Ok;
+        _quicCachedTick = Environment.TickCount64;
         return r.Ok;
     }
 
@@ -680,56 +864,78 @@ public sealed class ZapretEngine : IDisposable
     {
         try
         {
-            string[] knownServices = ["HappService", "AmneziaVPN-service", "AmneziaWG", "CloudflareWARP"];
-            foreach (string svc in knownServices)
-            {
-                await ProcessHelper.RunHiddenAsync("net.exe", $"stop {svc} /y", 2500).ConfigureAwait(false);
-            }
-
-            try
-            {
-                using RegistryKey? servicesRoot = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services");
-                if (servicesRoot != null)
-                {
-                    foreach (string subName in servicesRoot.GetSubKeyNames())
-                    {
-                        if (subName.StartsWith("WireGuardTunnel$", StringComparison.OrdinalIgnoreCase) ||
-                            subName.StartsWith("AmneziaWGTunnel$", StringComparison.OrdinalIgnoreCase))
-                        {
-                            await ProcessHelper.RunHiddenAsync("sc.exe", $"stop \"{subName}\"", 2500).ConfigureAwait(false);
-                        }
-                    }
-                }
-            }
-            catch
-            {
-            }
-
-            Process[] allProcs = Process.GetProcesses();
-            try
-            {
-                foreach (Process p in allProcs)
-                {
-                    string pn = p.ProcessName;
-                    if (pn.StartsWith("WireGuardTunnel", StringComparison.OrdinalIgnoreCase) ||
-                        pn.StartsWith("Amnezia", StringComparison.OrdinalIgnoreCase) ||
-                        VpnProcessNames.Contains(pn, StringComparer.OrdinalIgnoreCase))
-                    {
-                        try { p.Kill(entireProcessTree: true); } catch { }
-                    }
-                }
-            }
-            finally
-            {
-                foreach (Process p in allProcs) p.Dispose();
-            }
-
+            await WarpManager.StopAllBuiltInWarpAsync().ConfigureAwait(false);
             await ProcessHelper.RunHiddenAsync("ipconfig.exe", "/flushdns", 2500).ConfigureAwait(false);
             return true;
         }
         catch
         {
             return false;
+        }
+    }
+
+    private static string WriteActiveVpnExcludeFile()
+    {
+        try
+        {
+            CliPaths.EnsureDirectories();
+            string path = Path.Combine(CliPaths.DataDir, "vpn-exclude.txt");
+            var ips = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            // Collect AmneziaWG/usque endpoints and WARP subnets so Zapret (winws/winws2) never corrupts tunnel traffic
+            bool hasWarpState = WindowsServiceHelper.QueryService(WarpManager.AmneziaServiceName).IsActive ||
+                                WindowsServiceHelper.QueryService(WarpManager.UsqueServiceName).IsActive ||
+                                File.Exists(CliPaths.WarpAmneziaConfigPath) ||
+                                File.Exists(CliPaths.WarpUsqueConfigPath);
+            if (hasWarpState)
+            {
+                ips.Add("162.159.192.0/20");
+                ips.Add("188.114.96.0/22");
+                ips.Add("8.6.112.0/24");
+            }
+
+            try
+            {
+                if (File.Exists(CliPaths.WarpAmneziaConfigPath))
+                {
+                    foreach (string line in File.ReadLines(CliPaths.WarpAmneziaConfigPath, Encoding.UTF8))
+                    {
+                        Match m = Regex.Match(line.Trim(), @"^Endpoint\s*=\s*([^:\s]+)", RegexOptions.IgnoreCase);
+                        if (m.Success && IPAddress.TryParse(m.Groups[1].Value, out IPAddress? epIp))
+                        {
+                            ips.Add(epIp.ToString());
+                        }
+                    }
+                }
+            }
+            catch { }
+
+            try
+            {
+                if (File.Exists(CliPaths.WarpUsqueConfigPath))
+                {
+                    using JsonDocument doc = JsonDocument.Parse(File.ReadAllText(CliPaths.WarpUsqueConfigPath, Encoding.UTF8));
+                    foreach (string prop in new[] { "endpoint_v4", "endpoint_h2_v4" })
+                    {
+                        if (doc.RootElement.TryGetProperty(prop, out JsonElement el) &&
+                            IPAddress.TryParse(el.GetString()?.Trim(), out IPAddress? epIp))
+                        {
+                            ips.Add(epIp.ToString());
+                        }
+                    }
+                }
+            }
+            catch { }
+
+            string content = ips.Count > 0
+                ? string.Join("\n", ips) + "\n"
+                : "203.0.113.114/32\n";
+            File.WriteAllText(path, content, new UTF8Encoding(false));
+            return path;
+        }
+        catch
+        {
+            return string.Empty;
         }
     }
 
@@ -761,7 +967,7 @@ public sealed class ZapretEngine : IDisposable
             {
                 ct.ThrowIfCancellationRequested();
                 string preset = candidates[i];
-                onProgress($"[{i + 1}/{candidates.Count}] Проверяю: {preset}...");
+                onProgress($"{i + 1}/{candidates.Count} · {CliConfig.FormatStrategyDisplayName(preset)}");
 
                 if (canCycleWinws)
                 {
@@ -776,7 +982,7 @@ public sealed class ZapretEngine : IDisposable
 
                 StrategyEvaluationResult ev = await DiagnosticsTools.EvaluateStrategyAsync(includeDpi16To20KbSuite, ct).ConfigureAwait(false);
 
-                int tieBonus = string.Equals(preset, "general (ALT11)", StringComparison.Ordinal) ? 2 : 0;
+                int tieBonus = string.Equals(preset, "general ALT11", StringComparison.Ordinal) ? 2 : 0;
                 int score = ev.Score + tieBonus;
                 if (score > bestScore)
                 {
@@ -819,33 +1025,37 @@ public sealed class ZapretEngine : IDisposable
     {
         CliPaths.EnsureRuntimeEnvironment();
         Dictionary<string, string> strategies = LoadStrategies();
-        string gfTcp = (cfg.GameFilterMode == 1 || cfg.GameFilterMode == 2) ? "1024-65535" : "12";
-        string gfUdp = (cfg.GameFilterMode == 1 || cfg.GameFilterMode == 3) ? "1024-6999,9201-26999,27060-49999" : "12";
-        string gfAny = cfg.GameFilterMode switch
-        {
-            1 or 2 => gfTcp,
-            3 => gfUdp,
-            _ => "12"
-        };
         (string ytOpts, string ytProf) = ResolveYoutubeWsVars(cfg.YoutubeWsMode);
+
+        foreach (string existingBat in Directory.GetFiles(CliPaths.StrategiesDir, "*.bat"))
+        {
+            string fileName = Path.GetFileName(existingBat);
+            if (fileName.Contains('(') || fileName.Contains(')'))
+            {
+                try { File.Delete(existingBat); } catch { }
+            }
+        }
 
         int count = 0;
         foreach ((string name, string rawArgs) in strategies)
         {
-            string safeFileName = string.Join("_", name.Split(Path.GetInvalidFileNameChars())) + ".bat";
+            string cleanName = CliConfig.NormalizeStrategyName(name);
+            string fileSafe = CliConfig.StripStrategyParens(cleanName);
+            string safeFileName = string.Join("_", fileSafe.Split(Path.GetInvalidFileNameChars())) + ".bat";
             string outPath = Path.Combine(CliPaths.StrategiesDir, safeFileName);
             bool isV2 = IsV2Strategy(rawArgs);
             string exeName = isV2 ? "winws2.exe" : "winws.exe";
 
-            string expandedArgs = rawArgs
-                .Replace("%YoutubeWSOptions%", ytOpts, StringComparison.Ordinal)
-                .Replace("%YoutubeWSProfile%", ytProf, StringComparison.Ordinal)
-                .Replace("%BIN%", "%~dp0..\\bin\\", StringComparison.Ordinal)
-                .Replace("%LISTS%", "%~dp0..\\lists\\", StringComparison.Ordinal)
-                .Replace("%LUA%", "%~dp0..\\lua\\", StringComparison.Ordinal)
-                .Replace("%GameFilterTCP%", gfTcp, StringComparison.Ordinal)
-                .Replace("%GameFilterUDP%", gfUdp, StringComparison.Ordinal)
-                .Replace("%GameFilter%", gfAny, StringComparison.Ordinal);
+            string expandedArgs = ExpandStrategyCommand(
+                rawArgs,
+                cfg.GameFilterMode,
+                ytOpts,
+                ytProf,
+                "%~dp0..\\bin\\",
+                "%~dp0..\\lists\\",
+                "%~dp0..\\lua\\",
+                vpnExcludePath: null,
+                isV2);
 
             string launchArgs = isV2 ? $"--chdir {expandedArgs}" : expandedArgs;
 
@@ -853,16 +1063,16 @@ public sealed class ZapretEngine : IDisposable
             sb.AppendLine("@echo off");
             sb.AppendLine("setlocal EnableExtensions");
             sb.AppendLine("chcp 65001 >nul");
-            sb.AppendLine($"title Zapret FK :: {name}");
-            sb.AppendLine($":: Отдельный ручной запуск стратегии {name} (можно запускать без главного меню)");
+            sb.AppendLine($"title Zapret FK :: {cleanName}");
+            sb.AppendLine($":: Отдельный ручной запуск стратегии {cleanName} (можно запускать без главного меню)");
             sb.AppendLine("net session >nul 2>&1");
             sb.AppendLine("if %errorlevel% neq 0 (");
             sb.AppendLine("    set \"ELEVATE_TARGET=%~f0\"");
             sb.AppendLine("    powershell -NoProfile -Command \"Start-Process -FilePath $env:ELEVATE_TARGET -Verb RunAs\"");
             sb.AppendLine("    exit /b 0");
             sb.AppendLine(")");
-            sb.AppendLine($"echo Starting {exeName} [{name}]...");
-            sb.AppendLine($"start \"zapret: {name}\" /min \"%~dp0..\\bin\\{exeName}\" {launchArgs}");
+            sb.AppendLine($"echo Starting {exeName}: {cleanName}...");
+            sb.AppendLine($"start \"zapret: {cleanName}\" /min \"%~dp0..\\bin\\{exeName}\" {launchArgs}");
             sb.AppendLine("exit /b 0");
 
             File.WriteAllText(outPath, sb.ToString(), new UTF8Encoding(false));
@@ -876,7 +1086,8 @@ public sealed class ZapretEngine : IDisposable
         try
         {
             using RegistryKey? key = Registry.LocalMachine.OpenSubKey(ServiceRegistrySubKey);
-            return key?.GetValue("zapret-discord-youtube")?.ToString()?.Trim() ?? string.Empty;
+            string raw = key?.GetValue("zapret-discord-youtube")?.ToString()?.Trim() ?? string.Empty;
+            return string.IsNullOrEmpty(raw) ? string.Empty : CliConfig.NormalizeStrategyName(raw);
         }
         catch
         {
@@ -884,23 +1095,64 @@ public sealed class ZapretEngine : IDisposable
         }
     }
 
-    private static (bool Active, string Reason) DetectVpnConflict()
+    private static (bool VpnActive, string VpnReason, bool WarpActive) DetectVpnConflict()
     {
         try
         {
-            bool vpnProcessRunning = false;
+            bool builtInAwgRunning = WindowsServiceHelper.QueryService(WarpManager.AmneziaServiceName).IsActive;
+            bool builtInUsqueRunning = WindowsServiceHelper.QueryService(WarpManager.UsqueServiceName).IsActive;
+            bool warpActive = builtInAwgRunning || builtInUsqueRunning;
+            string? activeDpiConflict = null;
+            string? activeTunnelProc = null;
+            string? matchedProxyClientLabel = null;
+
             Process[] allProcs = Process.GetProcesses();
             try
             {
                 foreach (Process p in allProcs)
                 {
                     string pn = p.ProcessName;
-                    if (pn.StartsWith("WireGuardTunnel", StringComparison.OrdinalIgnoreCase) ||
-                        pn.StartsWith("Amnezia", StringComparison.OrdinalIgnoreCase) ||
-                        VpnProcessNames.Contains(pn, StringComparer.OrdinalIgnoreCase))
+                    if (WarpProcessNames.Contains(pn, StringComparer.OrdinalIgnoreCase))
                     {
-                        vpnProcessRunning = true;
-                        break;
+                        warpActive = true;
+                        continue;
+                    }
+
+                    if (builtInAwgRunning &&
+                        (pn.Equals("amneziawg", StringComparison.OrdinalIgnoreCase) ||
+                         pn.Contains(WarpManager.AmneziaTunnelName, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        continue;
+                    }
+
+                    if (builtInUsqueRunning &&
+                        pn.Contains("usque", StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    if (ActiveDpiConflictProcessNames.Contains(pn, StringComparer.OrdinalIgnoreCase))
+                    {
+                        activeDpiConflict ??= pn;
+                    }
+                    else if (pn.StartsWith("WireGuardTunnel$", StringComparison.OrdinalIgnoreCase))
+                    {
+                        activeTunnelProc ??= "WireGuard";
+                    }
+                    else if (pn.StartsWith("AmneziaWGTunnel$", StringComparison.OrdinalIgnoreCase))
+                    {
+                        activeTunnelProc ??= "Amnezia VPN";
+                    }
+                    else if (matchedProxyClientLabel == null)
+                    {
+                        foreach (var (prefix, label) in ProxyVpnClientProcesses)
+                        {
+                            if (pn.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                            {
+                                matchedProxyClientLabel = label;
+                                break;
+                            }
+                        }
                     }
                 }
             }
@@ -938,21 +1190,69 @@ public sealed class ZapretEngine : IDisposable
                     return false;
                 });
 
-                if (hasRealIp)
+                if (!hasRealIp)
                 {
-                    return (true, ClassifyVpnAdapterLabel(combinedName, nic.Name));
+                    continue;
                 }
+
+                bool isBuiltInAwgNic = builtInAwgRunning &&
+                    (nic.Name.Contains(WarpManager.AmneziaTunnelName, StringComparison.OrdinalIgnoreCase) ||
+                     combinedName.Contains(WarpManager.AmneziaTunnelName, StringComparison.OrdinalIgnoreCase));
+                bool isBuiltInUsqueNic = builtInUsqueRunning &&
+                    (combinedName.Contains("wintun", StringComparison.OrdinalIgnoreCase) ||
+                     combinedName.Contains("usque", StringComparison.OrdinalIgnoreCase) ||
+                     combinedName.Contains("ZapretFK", StringComparison.OrdinalIgnoreCase));
+                bool isExternalWarpNic = combinedName.Contains("warp", StringComparison.OrdinalIgnoreCase) ||
+                    combinedName.Contains("Cloudflare", StringComparison.OrdinalIgnoreCase);
+
+                if (isBuiltInAwgNic || isBuiltInUsqueNic || isExternalWarpNic)
+                {
+                    warpActive = true;
+                    continue;
+                }
+
+                return (true, ClassifyVpnAdapterLabel(combinedName, nic.Name), warpActive);
             }
 
-            if (vpnProcessRunning)
+            if (!string.IsNullOrEmpty(activeTunnelProc))
             {
-                return (true, "Запущен процесс VPN");
+                return (true, activeTunnelProc, warpActive);
             }
+
+            if (!string.IsNullOrEmpty(activeDpiConflict))
+            {
+                return (true, activeDpiConflict, warpActive);
+            }
+
+            if (IsSystemProxyActive())
+            {
+                return (true, matchedProxyClientLabel ?? "System Proxy", warpActive);
+            }
+
+            return (false, string.Empty, warpActive);
         }
         catch
         {
         }
-        return (false, string.Empty);
+        return (false, string.Empty, false);
+    }
+
+    private static bool IsSystemProxyActive()
+    {
+        try
+        {
+            using RegistryKey? key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Internet Settings");
+            if (key == null) return false;
+            object? enabledObj = key.GetValue("ProxyEnable");
+            int enabled = enabledObj is int i ? i : (int.TryParse(enabledObj?.ToString(), out int parsed) ? parsed : 0);
+            if (enabled == 0) return false;
+            string server = key.GetValue("ProxyServer")?.ToString()?.Trim() ?? string.Empty;
+            return !string.IsNullOrEmpty(server);
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     private static string ClassifyVpnAdapterLabel(string combinedName, string adapterName)
@@ -1064,6 +1364,9 @@ public sealed class ZapretEngine : IDisposable
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool CloseHandle(IntPtr hObject);
+
+    [DllImport("shlwapi.dll", CharSet = CharSet.Unicode)]
+    private static extern int StrCmpLogicalW(string psz1, string psz2);
 
     public void Dispose()
     {

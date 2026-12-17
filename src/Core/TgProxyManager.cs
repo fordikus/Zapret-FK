@@ -26,18 +26,19 @@ public sealed class TgProxyManager
     public const string ServiceName = "ZapretFK_TgProxy";
     public const string DisplayName = "Zapret FK Telegram Proxy";
 
-    public async Task<TgProxyServiceStatus> GetStatusAsync(CliConfig cfg, CancellationToken ct = default)
+    public Task<TgProxyServiceStatus> GetStatusAsync(CliConfig cfg, CancellationToken ct = default)
     {
-        (bool installed, bool running) = await QueryServiceStateAsync(ct).ConfigureAwait(false);
-        bool autoStart = installed
-            ? await QueryServiceAutoStartAsync(ct).ConfigureAwait(false)
-            : cfg.TgAutoStart;
+        ct.ThrowIfCancellationRequested();
+        WinServiceState svc = WindowsServiceHelper.QueryService(ServiceName, readConfig: true);
+        bool installed = svc.Installed;
+        bool running = svc.Running || svc.StartPending;
+        bool autoStart = installed ? svc.AutoStart : cfg.TgAutoStart;
 
         (int pid, string? owner) = TgWsProxyService.FindListeningTcpPortOwner(cfg.TgPort);
         bool listening = pid > 0;
         string link = cfg.BuildTgLink();
 
-        return new TgProxyServiceStatus(
+        return Task.FromResult(new TgProxyServiceStatus(
             ServiceInstalled: installed,
             ServiceRunning: running,
             AutoStartEnabled: autoStart,
@@ -46,20 +47,20 @@ public sealed class TgProxyManager
             OwnerName: owner,
             Host: cfg.TgHost,
             Port: cfg.TgPort,
-            TgLink: link);
+            TgLink: link));
     }
 
     public async Task<(bool Ok, string Message)> StartAsync(CliConfig cfg, CancellationToken ct = default)
     {
         if (!ProcessHelper.IsAdministrator())
         {
-            return (false, "Требуются права администратора для запуска службы Telegram Прокси.");
+            return (false, "Требуются права администратора");
         }
 
         TgProxyServiceStatus before = await GetStatusAsync(cfg, ct).ConfigureAwait(false);
         if (before.ServiceRunning && before.PortListening)
         {
-            return (true, $"Telegram Прокси уже работает в фоне на {cfg.TgHost}:{cfg.TgPort}.");
+            return (true, $"Telegram Прокси уже работает ({cfg.TgHost}:{cfg.TgPort})");
         }
 
         string exePath = ResolveHostExePath();
@@ -70,18 +71,25 @@ public sealed class TgProxyManager
 
         string binaryCmd = $"\"{exePath}\" --tg-proxy-service";
 
+        string? takenOverFrom = null;
         if (before.PortListening && !IsOwnProxyProcess(before.OwnerName))
         {
-            // Keep the service registered for Windows startup even if another process currently holds the port.
-            if (cfg.TgAutoStart)
+            (bool freed, string takeOverNote) = await TakeOverConflictingProxyAsync(
+                before.OwnerPid,
+                before.OwnerName,
+                cfg.TgPort,
+                ct).ConfigureAwait(false);
+
+            if (!freed)
             {
-                WindowsServiceHelper.EnsureRegistered(ServiceName, DisplayName, binaryCmd, autoStart: true);
+                if (cfg.TgAutoStart)
+                {
+                    WindowsServiceHelper.EnsureRegistered(ServiceName, DisplayName, binaryCmd, autoStart: true);
+                }
+                return (false, takeOverNote);
             }
 
-            string ownerLabel = string.IsNullOrWhiteSpace(before.OwnerName)
-                ? $"PID {before.OwnerPid}"
-                : $"{before.OwnerName} (PID {before.OwnerPid})";
-            return (false, $"Порт {cfg.TgPort} занят процессом {ownerLabel}.");
+            takenOverFrom = takeOverNote;
         }
 
         if (before.ServiceRunning && !before.PortListening)
@@ -110,7 +118,10 @@ public sealed class TgProxyManager
             (int pid, string? owner) = TgWsProxyService.FindListeningTcpPortOwner(cfg.TgPort);
             if (running && pid > 0)
             {
-                return (true, $"Telegram Прокси запущен в фоне ({cfg.TgHost}:{cfg.TgPort}).");
+                string prefix = string.IsNullOrWhiteSpace(takenOverFrom)
+                    ? string.Empty
+                    : $"{takenOverFrom}; ";
+                return (true, $"{prefix}Telegram Прокси запущен ({cfg.TgHost}:{cfg.TgPort})");
             }
 
             if (!running && i >= 6)
@@ -122,28 +133,28 @@ public sealed class TgProxyManager
         TgProxyServiceStatus after = await GetStatusAsync(cfg, ct).ConfigureAwait(false);
         if (after.ServiceRunning)
         {
-            return (true, $"Служба {ServiceName} запущена, ожидается готовность порта {cfg.TgPort}.");
+            return (true, $"Telegram Прокси запускается ({cfg.TgPort})");
         }
 
         if (after.PortListening && !IsOwnProxyProcess(after.OwnerName))
         {
-            return (false, $"Служба остановилась: порт {cfg.TgPort} занят ({after.OwnerName}).");
+            return (false, $"Порт {cfg.TgPort} занят ({after.OwnerName})");
         }
 
-        return (false, $"Служба {ServiceName} не удержалась в запущенном состоянии.");
+        return (false, "Не удалось запустить Telegram Прокси");
     }
 
     public async Task<(bool Ok, string Message)> StopAsync(bool disableAutostart = false, CancellationToken ct = default)
     {
         if (!ProcessHelper.IsAdministrator())
         {
-            return (false, "Требуются права администратора для остановки службы Telegram Прокси.");
+            return (false, "Требуются права администратора");
         }
 
         (bool installed, bool running) = await QueryServiceStateAsync(ct).ConfigureAwait(false);
         if (!installed)
         {
-            return (true, "Служба Telegram Прокси не установлена.");
+            return (true, "Telegram Прокси не установлен");
         }
 
         if (running)
@@ -167,8 +178,8 @@ public sealed class TgProxyManager
 
         (bool _, bool finalRunning) = await QueryServiceStateAsync(ct).ConfigureAwait(false);
         return finalRunning
-            ? (false, $"Служба {ServiceName} не успела остановиться.")
-            : (true, "Telegram Прокси остановлен.");
+            ? (false, "Не удалось остановить Telegram Прокси")
+            : (true, "Telegram Прокси остановлен");
     }
 
     public async Task<(bool Ok, string Message)> SyncAutostartAsync(bool autoStart, CancellationToken ct = default)
@@ -176,18 +187,18 @@ public sealed class TgProxyManager
         (bool installed, bool _) = await QueryServiceStateAsync(ct).ConfigureAwait(false);
         if (!installed)
         {
-            return (true, autoStart ? "Автозапуск включён в конфигурации." : "Автозапуск отключён в конфигурации.");
+            return (true, autoStart ? "Автозапуск ТГ Прокси вкл" : "Автозапуск ТГ Прокси выкл");
         }
 
         if (!ProcessHelper.IsAdministrator())
         {
-            return (false, "Требуются права администратора для изменения автозапуска службы.");
+            return (false, "Требуются права администратора");
         }
 
         (bool ok, string err) = WindowsServiceHelper.SetServiceAutoStart(ServiceName, autoStart);
         return ok
-            ? (true, autoStart ? "Автозапуск службы с Windows включён." : "Автозапуск службы с Windows отключён.")
-            : (false, $"Ошибка настройки автозапуска: {err}");
+            ? (true, autoStart ? "Автозапуск ТГ Прокси вкл" : "Автозапуск ТГ Прокси выкл")
+            : (false, $"Ошибка автозапуска: {err}");
     }
 
     public async Task<(bool Ok, string Message)> RestartIfRunningAsync(CliConfig cfg, CancellationToken ct = default)
@@ -201,7 +212,7 @@ public sealed class TgProxyManager
             {
                 WindowsServiceHelper.SetServiceAutoStart(ServiceName, cfg.TgAutoStart);
             }
-            return (true, "Настройки Telegram Прокси сохранены.");
+            return (true, "Настройки ТГ Прокси сохранены");
         }
 
         (bool stopped, string stopMsg) = await StopAsync(disableAutostart: false, ct).ConfigureAwait(false);
@@ -224,42 +235,99 @@ public sealed class TgProxyManager
             return procPath;
         }
 
-        return Path.Combine(AppContext.BaseDirectory, "ZapretFK.Cli.exe");
+        return Path.Combine(AppContext.BaseDirectory, "ZapretFK.exe");
     }
 
-    private static bool IsOwnProxyProcess(string? ownerName)
+    public static bool IsOwnProxyProcess(string? ownerName)
     {
         if (string.IsNullOrWhiteSpace(ownerName))
         {
             return false;
         }
 
-        return ownerName.Equals("ZapretFK.Cli", StringComparison.OrdinalIgnoreCase) ||
-               ownerName.Equals("TgWsProxy", StringComparison.OrdinalIgnoreCase);
+        return ownerName.Equals("ZapretFK", StringComparison.OrdinalIgnoreCase) ||
+               ownerName.Equals("ZapretFK.Cli", StringComparison.OrdinalIgnoreCase);
     }
 
-    private static async Task<(bool Installed, bool Running)> QueryServiceStateAsync(CancellationToken ct)
+    private static async Task<(bool Freed, string Note)> TakeOverConflictingProxyAsync(
+        int pid,
+        string? ownerName,
+        int port,
+        CancellationToken ct)
     {
-        (int code, string output, _) = await ProcessHelper.RunHiddenAsync(
-            "sc.exe", $"query {ServiceName}", 5000, ct).ConfigureAwait(false);
-        if (code != 0 || output.Contains("1060", StringComparison.OrdinalIgnoreCase))
+        string ownerLabel = string.IsNullOrWhiteSpace(ownerName)
+            ? $"PID {pid}"
+            : $"{ownerName} (PID {pid})";
+
+        string[] criticalSystem = ["System", "Idle", "svchost", "services", "lsass", "csrss", "wininit", "smss"];
+        if (!string.IsNullOrWhiteSpace(ownerName) &&
+            Array.Exists(criticalSystem, s => s.Equals(ownerName, StringComparison.OrdinalIgnoreCase)))
         {
-            return (false, false);
+            return (false, $"Порт {port} занят системным процессом {ownerLabel}.");
         }
 
-        bool running = output.Contains("RUNNING", StringComparison.OrdinalIgnoreCase);
-        return (true, running);
+        try
+        {
+            foreach (string knownSvc in new[] { "TgWsProxy", "tg-ws-proxy" })
+            {
+                await ProcessHelper.RunHiddenAsync("sc.exe", $"stop {knownSvc}", 2000, ct).ConfigureAwait(false);
+            }
+
+            if (pid > 0 && pid != Environment.ProcessId)
+            {
+                try
+                {
+                    using Process proc = Process.GetProcessById(pid);
+                    if (!proc.HasExited)
+                    {
+                        proc.Kill(entireProcessTree: true);
+                        proc.WaitForExit(1500);
+                    }
+                }
+                catch
+                {
+                    await ProcessHelper.RunHiddenAsync("taskkill.exe", $"/F /PID {pid} /T", 2500, ct).ConfigureAwait(false);
+                }
+            }
+
+            foreach (string legacyProc in new[] { "TgWsProxy", "tg-ws-proxy" })
+            {
+                foreach (Process p in Process.GetProcessesByName(legacyProc))
+                {
+                    try
+                    {
+                        if (!p.HasExited)
+                        {
+                            p.Kill(entireProcessTree: true);
+                        }
+                    }
+                    catch { }
+                    finally { p.Dispose(); }
+                }
+            }
+
+            for (int i = 0; i < 16; i++)
+            {
+                await Task.Delay(150, ct).ConfigureAwait(false);
+                (int checkPid, _) = TgWsProxyService.FindListeningTcpPortOwner(port);
+                if (checkPid <= 0)
+                {
+                    return (true, $"Перехвачен порт {port} у {ownerLabel}");
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            return (false, $"Не удалось освободить порт {port} ({ownerLabel}): {ex.Message}");
+        }
+
+        return (false, $"Порт {port} всё ещё занят процессом {ownerLabel}.");
     }
 
-    private static async Task<bool> QueryServiceAutoStartAsync(CancellationToken ct)
+    private static Task<(bool Installed, bool Running)> QueryServiceStateAsync(CancellationToken ct)
     {
-        (int code, string output, _) = await ProcessHelper.RunHiddenAsync(
-            "sc.exe", $"qc {ServiceName}", 5000, ct).ConfigureAwait(false);
-        if (code != 0)
-        {
-            return false;
-        }
-
-        return output.Contains("AUTO_START", StringComparison.OrdinalIgnoreCase);
+        ct.ThrowIfCancellationRequested();
+        WinServiceState st = WindowsServiceHelper.QueryService(ServiceName);
+        return Task.FromResult((st.Installed, st.IsActive));
     }
 }

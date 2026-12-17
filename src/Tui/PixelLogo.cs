@@ -8,38 +8,41 @@ namespace ZapretFK.Cli.Tui;
 /// </summary>
 public static class PixelLogo
 {
-    // 12 rows x 14 cols -> renders as 6 terminal lines using half-blocks (▀ / ▄ / █)
-    // 'S' = silver-gray shackle, '#' = aqua-cyan body, '.' = transparent
+    // 7 terminal rows x 14 cols rendered using solid background-colored spaces (zero ClearType fringes)
     private static readonly string[] OpenLockMask =
     [
         "....SSSSSS....",
-        "...SS....SS...",
-        "...SS....SS...",
-        ".........SS...",
-        ".........SS...",
-        "...########...",
+        "....SSSSSS....",
+        "..SS......SS..",
+        "..SS......SS..",
+        "..........SS..",
+        "..........SS..",
         "..##########..",
-        "..####..####..",
-        "..####..####..",
-        "..####..####..",
         "..##########..",
-        "...########..."
+        ".#####..#####.",
+        ".#####..#####.",
+        ".#####..#####.",
+        ".#####..#####.",
+        "..##########..",
+        "..##########.."
     ];
 
     private static readonly string[] ClosedLockMask =
     [
-        "..............",
         "....SSSSSS....",
-        "...SS....SS...",
-        "...SS....SS...",
-        "...SS....SS...",
-        "...########...",
+        "....SSSSSS....",
+        "..SS......SS..",
+        "..SS......SS..",
+        "..SS......SS..",
+        "..SS......SS..",
         "..##########..",
-        "..####..####..",
-        "..####..####..",
-        "..####..####..",
         "..##########..",
-        "...########..."
+        ".#####..#####.",
+        ".#####..#####.",
+        ".#####..#####.",
+        ".#####..#####.",
+        "..##########..",
+        "..##########.."
     ];
 
     private static readonly string[] BodyOnlyMask =
@@ -49,68 +52,65 @@ public static class PixelLogo
         "..............",
         "..............",
         "..............",
-        "...########...",
+        "..............",
         "..##########..",
-        "..####..####..",
-        "..####..####..",
-        "..####..####..",
         "..##########..",
-        "...########..."
+        ".#####..#####.",
+        ".#####..#####.",
+        ".#####..#####.",
+        ".#####..#####.",
+        "..##########..",
+        "..##########.."
     ];
 
     /// <summary>
-    /// Sub-pixel smooth latch interpolation: openProgress = 0.0 (closed) .. 1.0 (open).
-    /// Produces fluid ~50 FPS vertical lift of the shackle without jarring 2-frame jumps.
+    /// Smooth 7-row lock latch animation using solid background-colored spaces (no glyph edges / zero ClearType color bars).
+    /// openProgress = 0.0 (closed) .. 1.0 (open).
     /// </summary>
     public static string[] RenderSmoothLatch(double openProgress, int shackleFlash = 0)
     {
         double t = Math.Clamp(openProgress, 0.0, 1.0);
-        // Vertical lift: closed sits at yOffset=0 (rows 1..4), open lifts smoothly to yOffset=-1 (rows 0..3)
-        double yShift = -t;
-        // Left leg lifts cleanly out of the body once unlock begins (row 4 disappears by t=1.0 while row 3 stays solid)
-        double leftCutY = 4.2 - t * 1.0;
-
-        const int rows = 12;
+        const int termRows = 7;
         const int cols = 14;
-        int termRows = rows / 2;
         var result = new string[termRows];
+
+        // Shackle latch leg sits on tr=2 (half-rows 4..5), cols 2..3.
+        double leftLegAlpha = 1.0 - t;
 
         for (int tr = 0; tr < termRows; tr++)
         {
             int rTop = tr * 2;
-            int rBot = tr * 2 + 1;
             var sb = new StringBuilder();
 
             for (int c = 0; c < cols; c++)
             {
-                (bool on1, int r1, int g1, int b1) = SampleSmoothPixel(rTop, c, yShift, leftCutY, t, shackleFlash);
-                (bool on2, int r2, int g2, int b2) = SampleSmoothPixel(rBot, c, yShift, leftCutY, t, shackleFlash);
-
-                if (!on1 && !on2)
+                char ch = ClosedLockMask[rTop][c];
+                if (ch == '.')
                 {
                     sb.Append(' ');
                     continue;
                 }
 
-                if (on1 && on2)
+                // Left latch leg (tr == 2, cols 2..3) smoothly fades in/out during transition
+                if (ch == 'S' && tr == 2 && c <= 4)
                 {
-                    if (r1 == r2 && g1 == g2 && b1 == b2)
+                    if (leftLegAlpha < 0.08)
                     {
-                        sb.Append(Ansi.Rgb(r1, g1, b1)).Append('█').Append(Ansi.Reset);
+                        sb.Append(' ');
+                        continue;
                     }
-                    else
-                    {
-                        sb.Append(Ansi.Rgb(r1, g1, b1)).Append(Ansi.BgRgb(r2, g2, b2)).Append('▀').Append(Ansi.Reset);
-                    }
+
+                    (int lr, int lg, int lb) = GetPixelColor(rTop, c, 'S', shimmerOffset: -1, flashBoost: 0);
+                    const double bg = 12.0;
+                    int rr = (int)Math.Round(bg + (lr - bg) * leftLegAlpha);
+                    int gg = (int)Math.Round(bg + (lg - bg) * leftLegAlpha);
+                    int bb = (int)Math.Round(bg + (lb - bg) * leftLegAlpha);
+                    sb.Append(Ansi.BgRgb(rr, gg, bb)).Append(' ').Append(Ansi.Reset);
+                    continue;
                 }
-                else if (on1)
-                {
-                    sb.Append(Ansi.Rgb(r1, g1, b1)).Append('▀').Append(Ansi.Reset);
-                }
-                else
-                {
-                    sb.Append(Ansi.Rgb(r2, g2, b2)).Append('▄').Append(Ansi.Reset);
-                }
+
+                (int r1, int g1, int b1) = GetPixelColor(rTop, c, ch, shimmerOffset: -1, flashBoost: 0);
+                sb.Append(Ansi.BgRgb(r1, g1, b1)).Append(' ').Append(Ansi.Reset);
             }
 
             result[tr] = sb.ToString();
@@ -119,67 +119,7 @@ public static class PixelLogo
         return result;
     }
 
-    private static (bool On, int R, int G, int B) SampleSmoothPixel(
-        int row,
-        int col,
-        double yShift,
-        double leftCutY,
-        double openProgress,
-        int shackleFlash)
-    {
-        if (row >= 5 && BodyOnlyMask[row][col] == '#')
-        {
-            (int bodyR, int bodyG, int bodyB) = GetPixelColor(row, col, '#', shimmerOffset: -1);
-            return (true, bodyR, bodyG, bodyB);
-        }
-
-        if (row > 4)
-        {
-            return (false, 0, 0, 0);
-        }
-
-        // Compute sub-pixel alpha of the closed shackle shifted upward by yShift (-1..0)
-        double alpha = 0.0;
-        double srcRow = row - yShift; // between row and row+1
-
-        // Sample two nearest source rows for smooth vertical linear interpolation
-        int r0 = (int)Math.Floor(srcRow);
-        int r1 = r0 + 1;
-        double frac = srcRow - r0;
-
-        bool s0 = IsClosedShackleAt(r0, col) && !(col <= 4 && r0 > leftCutY);
-        bool s1 = IsClosedShackleAt(r1, col) && !(col <= 4 && r1 > leftCutY);
-        alpha = (s0 ? (1.0 - frac) : 0.0) + (s1 ? frac : 0.0);
-
-        // Right leg (cols 9..10) stays anchored into body row 4 while shackle is raised
-        if (col is 9 or 10 && row == 4)
-        {
-            alpha = Math.Max(alpha, 1.0);
-        }
-
-        if (alpha < 0.14)
-        {
-            return (false, 0, 0, 0);
-        }
-
-        (int sr, int sg, int sb) = GetPixelColor(row, col, 'S', shimmerOffset: -1, flashBoost: shackleFlash);
-        // Blend partial edge pixels cleanly toward dark terminal background (#14161A)
-        const double bgR = 20.0;
-        const double bgG = 22.0;
-        const double bgB = 26.0;
-        int rr = (int)Math.Round(bgR + (sr - bgR) * alpha);
-        int gg = (int)Math.Round(bgG + (sg - bgG) * alpha);
-        int bb = (int)Math.Round(bgB + (sb - bgB) * alpha);
-        return (true, rr, gg, bb);
-    }
-
-    private static bool IsClosedShackleAt(int r, int c)
-    {
-        if (r < 0 || r >= ClosedLockMask.Length || c < 0 || c >= 14) return false;
-        return ClosedLockMask[r][c] == 'S';
-    }
-
-    public static string[] RenderLines(int shimmerOffset = -1, int revealRows = 12, bool isOpen = false)
+    public static string[] RenderLines(int shimmerOffset = -1, int revealRows = 14, bool isOpen = false)
     {
         string[] mask = isOpen ? OpenLockMask : ClosedLockMask;
         return RenderLinesFromMask(mask, shimmerOffset, revealRows, flashBoost: 0);
@@ -218,7 +158,7 @@ public static class PixelLogo
                 {
                     if (r1 == r2 && g1 == g2 && b1 == b2)
                     {
-                        sb.Append(Ansi.Rgb(r1, g1, b1)).Append('█').Append(Ansi.Reset);
+                        sb.Append(Ansi.BgRgb(r1, g1, b1)).Append(' ').Append(Ansi.Reset);
                     }
                     else
                     {
@@ -313,7 +253,7 @@ public static class PixelLogo
 
                 char kind = tMaskOn ? chTop : chBot;
                 double fade = 1.0 - Math.Clamp(minD / 3.8, 0.0, 1.0);
-                char trail = minD < 1.6 ? '▫' : '·';
+                char trail = minD < 1.6 ? (Ansi.IsLegacyConsole ? '+' : '▫') : '·';
 
                 if (kind == 'S')
                 {
@@ -354,10 +294,11 @@ public static class PixelLogo
         int green;
         int blue;
 
+        int rBand = (r / 2) * 2;
         if (kind == 'S')
         {
             // Metallic silver-gray shackle
-            double ts = Math.Clamp((r + c * 0.45) / 10.0, 0.0, 1.0);
+            double ts = Math.Clamp((rBand + c * 0.45) / 10.0, 0.0, 1.0);
             red = (int)Math.Round(228 - 72 * ts);
             green = (int)Math.Round(233 - 70 * ts);
             blue = (int)Math.Round(240 - 65 * ts);
@@ -370,15 +311,16 @@ public static class PixelLogo
         }
         else
         {
-            // Bright aqua-cyan -> sky-blue gradient body
-            double t = Math.Clamp(((r - 5) + c * 0.65) / 14.5, 0.0, 1.0);
-            red = (int)Math.Round(72 + (24 - 72) * t);
-            green = (int)Math.Round(240 + (144 - 240) * t);
-            blue = 255;
+            // Warm golden-yellow gradient body matching winws2.exe icon
+            double t = Math.Clamp(((rBand - 5) + c * 0.65) / 14.5, 0.0, 1.0);
+            red = (int)Math.Round(255 + (224 - 255) * t);
+            green = (int)Math.Round(224 + (152 - 224) * t);
+            blue = (int)Math.Round(96 + (24 - 96) * t);
             if (flashBoost > 0)
             {
                 red = Math.Min(255, red + flashBoost);
-                green = Math.Min(255, green + (int)Math.Round(flashBoost * 0.5));
+                green = Math.Min(255, green + (int)Math.Round(flashBoost * 0.8));
+                blue = Math.Min(255, blue + (int)Math.Round(flashBoost * 0.4));
             }
         }
 
@@ -394,5 +336,112 @@ public static class PixelLogo
         }
 
         return (red, green, blue);
+    }
+
+    private static readonly string[] CloudflareCloudMask =
+    [
+        "...........................",
+        "...........................",
+        "...........................",
+        "............#####..........",
+        "..........#########........",
+        ".........###########.......",
+        "........#############......",
+        ".....################......",
+        ".....################.gg...",
+        "....################.gggg..",
+        "..#################..ggggg.",
+        ".#######............gggg...",
+        "##################..ggggggg",
+        "##################..ggggggg",
+        "...........................",
+        "..........................."
+    ];
+
+    private static readonly string[] AmneziaShieldMask =
+    [
+        ".....g#######g.....",
+        "...g###########g...",
+        "..###.........###..",
+        ".###.....#.....###.",
+        ".##.....###.....##.",
+        "g##....##.##....##g",
+        "##....##...##....##",
+        "##....#.....#....##",
+        "##...#########...##",
+        "##...##.....##...##",
+        "g##.##.......##.##g",
+        ".##.#.........#.##.",
+        ".###...........###.",
+        "..###.........###..",
+        "...g###########g...",
+        ".....g#######g....."
+    ];
+
+    public static string[] RenderCloudflareWarpLogo() => RenderMonochromeMask(CloudflareCloudMask);
+
+    public static string[] RenderAmneziaWgLogo() => RenderMonochromeMask(AmneziaShieldMask);
+
+    private static string[] RenderMonochromeMask(string[] mask)
+    {
+        int rows = mask.Length;
+        int cols = mask[0].Length;
+        int termRows = rows / 2;
+        var result = new string[termRows];
+
+        (int r, int g, int b) ColorFor(char ch) => ch switch
+        {
+            '#' => (242, 244, 248),
+            'g' => (158, 166, 178),
+            _ => (0, 0, 0)
+        };
+
+        for (int tr = 0; tr < termRows; tr++)
+        {
+            int rTop = tr * 2;
+            int rBot = tr * 2 + 1;
+            var sb = new StringBuilder();
+
+            for (int c = 0; c < cols; c++)
+            {
+                char top = mask[rTop][c];
+                char bot = mask[rBot][c];
+                bool on1 = top != '.';
+                bool on2 = bot != '.';
+
+                if (!on1 && !on2)
+                {
+                    sb.Append(' ');
+                    continue;
+                }
+
+                (int r1, int g1, int b1) = ColorFor(top);
+                (int r2, int g2, int b2) = ColorFor(bot);
+
+                if (on1 && on2)
+                {
+                    if (r1 == r2 && g1 == g2 && b1 == b2)
+                    {
+                        sb.Append(Ansi.BgRgb(r1, g1, b1)).Append(' ').Append(Ansi.Reset);
+                    }
+                    else
+                    {
+                        sb.Append(Ansi.Rgb(r1, g1, b1)).Append(Ansi.BgRgb(r2, g2, b2)).Append('▀').Append(Ansi.Reset);
+                    }
+                }
+                else if (on1)
+                {
+                    sb.Append(Ansi.Rgb(r1, g1, b1)).Append('▀').Append(Ansi.Reset);
+                }
+                else
+                {
+                    sb.Append(Ansi.Rgb(r2, g2, b2)).Append('▄').Append(Ansi.Reset);
+                }
+            }
+
+            result[tr] = sb.ToString();
+        }
+
+        return result;
     }
 }
