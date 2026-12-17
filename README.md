@@ -2,7 +2,8 @@
 
 Консольная утилита для Windows 10/11 на базе гибридного ядра **bol-van (`winws2`)** и стратегий **Flowseal**: обход DPI, гибкие фильтры для игр, автообновление с обоих апстримов, контроль конфликтов и встроенный **Telegram MTProto WebSocket-прокси**.
 
-<img width="980" height="511" alt="image" src="https://github.com/user-attachments/assets/26d5a95a-9f9e-4266-add4-ff0f303d8a0c" />
+<img width="979" height="510" alt="image" src="https://github.com/user-attachments/assets/eeb54a74-01d4-426f-bbd4-2d85f4df45a2" />
+
 
 
 
