@@ -8,46 +8,159 @@ namespace ZapretFK.Cli.Tui;
 
 public sealed partial class MenuApp
 {
+    private string RenderSettingsScreenFrame(DefenderExclusionState? defState, int selected)
+    {
+        string langDisplay = IsEn ? "English" : "Русский";
+        (string defLabel, string defColor, string defDesc) = defState switch
+        {
+            null => (T("проверка...", "checking..."), Ansi.Muted, T("Проверяю исключения Defender...", "Checking Defender exclusions...")),
+            DefenderExclusionState.Included => (T("добавлено", "included"), Ansi.Ok, T("Папка в исключениях Defender", "Folder excluded in Defender")),
+            DefenderExclusionState.NotIncluded => (T("не добавлено", "missing"), Ansi.Warn, T("Добавить папку в исключения Defender", "Add folder to Defender exclusions")),
+            DefenderExclusionState.DefenderDisabled => (T("отключён", "off"), Ansi.Muted, T("Служба Defender не активна", "Defender service inactive")),
+            _ => (T("добавить", "add"), Ansi.Text, T("Добавить папку в исключения Defender", "Add folder to Defender exclusions"))
+        };
+
+        string[] items =
+        [
+            FormatAlignedOption(T("Язык интерфейса", "Language"), 17, langDisplay, Ansi.Text, 13, T("Русский / English", "Russian / English")),
+            FormatAlignedOption(
+                T("Упр. стрелочками", "Arrow controls"),
+                17,
+                _cfg.UseArrowNavigation ? T("вкл", "on") : T("выкл", "off"),
+                _cfg.UseArrowNavigation ? Ansi.Ok : Ansi.Muted,
+                13,
+                _cfg.UseArrowNavigation
+                    ? T("Выбор стрелками ↑/↓ и Enter", "Navigate with ↑/↓ and Enter")
+                    : T("Выбор цифрами (по умолчанию)", "Navigate with digits (default)")),
+            FormatAlignedOption(T("Автозапуск Zapret", "Zapret Autostart"), 17, _cfg.AutostartService ? T("вкл", "on") : T("выкл", "off"), _cfg.AutostartService ? Ansi.Ok : Ansi.Muted, 13, T("Автостарт службы zapret с Windows", "Start zapret service with Windows")),
+            FormatAlignedOption(T("Автопроверка обн.", "Startup Updates"), 17, _cfg.CheckUpdatesOnStart ? T("вкл", "on") : T("выкл", "off"), _cfg.CheckUpdatesOnStart ? Ansi.Ok : Ansi.Muted, 13, T("Искать обновления при открытии", "Check for updates on launch")),
+            FormatAlignedOption(T("Искл. Defender", "Defender Excl."), 17, defLabel, defColor, 13, defDesc),
+            FormatAlignedOption(T("Сброс настроек", "Reset Defaults"), 17, T("выполнить", "reset"), Ansi.Muted, 13, T("Вернуть стандартные параметры", "Restore default settings"))
+        ];
+
+        (int winW, _) = GetConsoleSize();
+        int maxLineLen = Math.Max(30, winW - 3);
+        int divLen = Math.Min(74, Math.Max(10, winW - 4));
+        string subtitle = PickHint("Нажмите Enter для изменения параметра", "Press Enter to change setting", "Нажмите цифру для изменения параметра", "Press a digit to change setting");
+
+        var sb = new StringBuilder();
+        sb.AppendLine(Ansi.ClearLine);
+        sb.AppendLine(Ansi.TruncateVisible($"  {Ansi.Text}{Ansi.Bold}{T("НАСТРОЙКИ", "SETTINGS")}{Ansi.Reset}", maxLineLen) + Ansi.ClearLine);
+        sb.AppendLine(Ansi.TruncateVisible($"  {Ansi.Muted}{subtitle}{Ansi.Reset}", maxLineLen) + Ansi.ClearLine);
+        sb.AppendLine($"  {Ansi.Line}{new string('─', divLen)}{Ansi.Reset}{Ansi.ClearLine}");
+        sb.AppendLine(Ansi.ClearLine);
+
+        for (int i = 0; i < items.Length; i++)
+        {
+            string row = Ansi.TruncateVisible(FormatMenuRow(items[i], i, items.Length, i == selected), maxLineLen);
+            sb.AppendLine(Ansi.SupportsAnsi ? row + Ansi.ClearLine : row.PadRight(maxLineLen));
+        }
+
+        sb.AppendLine(Ansi.ClearLine);
+        string footer = _cfg.UseArrowNavigation
+            ? T("↑/↓ Выбор   Enter Применить   Esc Назад", "↑/↓ Select   Enter Apply   Esc Back")
+            : T($"1-{items.Length} Выбор   Esc Назад", $"1-{items.Length} Select   Esc Back");
+        AppendFooter(sb, winW, footer);
+        return sb.ToString();
+    }
+
     private async Task SettingsScreenAsync()
     {
         int sel = 0;
-        DefenderExclusionState? defState = null;
+        const int totalItems = 6;
+        var stateLock = new object();
+        DefenderExclusionState? defState = SystemNetworkService.CachedDefenderExclusionState;
+        bool checkingDefender = false;
+        bool dirty = true;
+
+        void StartDefenderProbeIfNeeded()
+        {
+            lock (stateLock)
+            {
+                if (defState.HasValue || checkingDefender) return;
+                checkingDefender = true;
+            }
+
+            _ = Task.Run(async () =>
+            {
+                DefenderExclusionState probed = await SystemNetworkService.GetDefenderExclusionStateAsync().ConfigureAwait(false);
+                lock (stateLock)
+                {
+                    defState = probed;
+                    checkingDefender = false;
+                    dirty = true;
+                }
+            });
+        }
+
         while (true)
         {
-            defState ??= await SystemNetworkService.GetDefenderExclusionStateAsync().ConfigureAwait(false);
-            string langDisplay = IsEn ? "English" : "Русский";
-            (string defLabel, string defColor, string defDesc) = defState.Value switch
+            DefenderExclusionState? snapDef;
+            bool needDraw;
+            lock (stateLock)
             {
-                DefenderExclusionState.Included => (T("добавлено", "included"), Ansi.Ok, T("Папка в исключениях Defender", "Folder excluded in Defender")),
-                DefenderExclusionState.NotIncluded => (T("не добавлено", "missing"), Ansi.Warn, T("Добавить папку в исключения Defender", "Add folder to Defender exclusions")),
-                DefenderExclusionState.DefenderDisabled => (T("отключён", "off"), Ansi.Muted, T("Служба Defender не активна", "Defender service inactive")),
-                _ => (T("добавить", "add"), Ansi.Text, T("Добавить папку в исключения Defender", "Add folder to Defender exclusions"))
-            };
+                snapDef = defState;
+                needDraw = dirty;
+                dirty = false;
+            }
 
-            int choice = PickArrowMenu(
-                T("НАСТРОЙКИ", "SETTINGS"),
-                PickHint("Нажмите Enter для изменения параметра", "Press Enter to change setting", "Нажмите цифру для изменения параметра", "Press a digit to change setting"),
-                () =>
-                [
-                    FormatAlignedOption(T("Язык интерфейса", "Language"), 17, langDisplay, Ansi.Text, 13, T("Русский / English", "Russian / English")),
-                    FormatAlignedOption(
-                        T("Упр. стрелочками", "Arrow controls"),
-                        17,
-                        _cfg.UseArrowNavigation ? T("вкл", "on") : T("выкл", "off"),
-                        _cfg.UseArrowNavigation ? Ansi.Ok : Ansi.Muted,
-                        13,
-                        _cfg.UseArrowNavigation
-                            ? T("Выбор стрелками ↑/↓ и Enter", "Navigate with ↑/↓ and Enter")
-                            : T("Выбор цифрами (по умолчанию)", "Navigate with digits (default)")),
-                    FormatAlignedOption(T("Автозапуск Zapret", "Zapret Autostart"), 17, _cfg.AutostartService ? T("вкл", "on") : T("выкл", "off"), _cfg.AutostartService ? Ansi.Ok : Ansi.Muted, 13, T("Автостарт службы zapret с Windows", "Start zapret service with Windows")),
-                    FormatAlignedOption(T("Автопроверка обн.", "Startup Updates"), 17, _cfg.CheckUpdatesOnStart ? T("вкл", "on") : T("выкл", "off"), _cfg.CheckUpdatesOnStart ? Ansi.Ok : Ansi.Muted, 13, T("Искать обновления при открытии", "Check for updates on launch")),
-                    FormatAlignedOption(T("Искл. Defender", "Defender Excl."), 17, defLabel, defColor, 13, defDesc),
-                    FormatAlignedOption(T("Сброс настроек", "Reset Defaults"), 17, T("выполнить", "reset"), Ansi.Muted, 13, T("Вернуть стандартные параметры", "Restore default settings"))
-                ],
-                sel);
+            if (needDraw)
+            {
+                Ansi.WriteFullFrame(RenderSettingsScreenFrame(snapDef, sel), fullClear: true);
+            }
 
-            if (choice < 0) return;
-            sel = choice;
+            if (Console.IsInputRedirected) return;
+            StartDefenderProbeIfNeeded();
+
+            int choice = -1;
+            while (true)
+            {
+                bool bgUpdated;
+                lock (stateLock)
+                {
+                    bgUpdated = dirty;
+                }
+                if (bgUpdated) break;
+
+                if (!Console.KeyAvailable)
+                {
+                    await Task.Delay(40).ConfigureAwait(false);
+                    continue;
+                }
+
+                ConsoleKeyInfo key = Console.ReadKey(true);
+                if (key.Key == ConsoleKey.Escape) return;
+
+                if (_cfg.UseArrowNavigation)
+                {
+                    if (key.Key == ConsoleKey.UpArrow)
+                    {
+                        sel = (sel - 1 + totalItems) % totalItems;
+                        lock (stateLock) dirty = true;
+                        break;
+                    }
+                    if (key.Key == ConsoleKey.DownArrow)
+                    {
+                        sel = (sel + 1) % totalItems;
+                        lock (stateLock) dirty = true;
+                        break;
+                    }
+                    if (key.Key == ConsoleKey.Enter)
+                    {
+                        choice = sel;
+                        break;
+                    }
+                }
+                else if (TryGetMenuDigitKey(key, totalItems, out int num))
+                {
+                    choice = num;
+                    sel = num;
+                    break;
+                }
+            }
+
+            if (choice < 0) continue;
+            lock (stateLock) dirty = true;
 
             if (choice == 0)
             {
@@ -98,7 +211,9 @@ public sealed partial class MenuApp
             }
             else if (choice == 4)
             {
-                if (defState == DefenderExclusionState.DefenderDisabled)
+                DefenderExclusionState? curDef;
+                lock (stateLock) curDef = defState;
+                if (curDef == DefenderExclusionState.DefenderDisabled)
                 {
                     Log(T("Windows Defender не активен.", "Windows Defender service is inactive."), LogLevel.Info);
                 }
@@ -106,9 +221,14 @@ public sealed partial class MenuApp
                 {
                     Console.WriteLine($"\n  {Ansi.Muted}{T("Добавляю папку ZapretFK в исключения Defender...", "Adding ZapretFK folder to Defender exclusions...")}{Ansi.Reset}");
                     (bool ok, _) = await SystemNetworkService.AddDefenderExclusionAsync(CliPaths.RootDir, Log, IsEn).ConfigureAwait(false);
-                    defState = ok
+                    DefenderExclusionState nextDef = ok
                         ? DefenderExclusionState.Included
-                        : await SystemNetworkService.GetDefenderExclusionStateAsync().ConfigureAwait(false);
+                        : await SystemNetworkService.GetDefenderExclusionStateAsync(forceRefresh: true).ConfigureAwait(false);
+                    lock (stateLock)
+                    {
+                        defState = nextDef;
+                        dirty = true;
+                    }
                 }
             }
             else if (choice == 5)

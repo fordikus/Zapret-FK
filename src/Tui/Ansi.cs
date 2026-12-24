@@ -99,64 +99,6 @@ public static class Ansi
         }
     }
 
-    public static void SetDefaultWindowSize(int cols = 94, int rows = 30)
-    {
-        if (Console.IsInputRedirected || Console.IsOutputRedirected)
-        {
-            return;
-        }
-
-        if (IsWindowsTerminal)
-        {
-            if (SupportsAnsi)
-            {
-                try
-                {
-                    Console.Write($"\x1b[8;{rows};{cols}t");
-                    System.Threading.Thread.Sleep(40);
-                }
-                catch
-                {
-                }
-            }
-            return;
-        }
-
-        try
-        {
-            int maxW = Math.Max(40, Console.LargestWindowWidth);
-            int maxH = Math.Max(20, Console.LargestWindowHeight);
-            int targetCols = Math.Clamp(cols, 40, maxW);
-            int targetRows = Math.Clamp(rows, 20, maxH);
-
-            int curWinW = Math.Max(1, Console.WindowWidth);
-            int curWinH = Math.Max(1, Console.WindowHeight);
-            int tempWinW = Math.Min(curWinW, targetCols);
-            int tempWinH = Math.Min(curWinH, targetRows);
-
-            if (curWinW != tempWinW || curWinH != tempWinH)
-            {
-                Console.SetWindowSize(tempWinW, tempWinH);
-            }
-
-            int targetBufH = Math.Max(targetRows, Console.BufferHeight);
-            if (Console.BufferWidth != targetCols || Console.BufferHeight != targetBufH)
-            {
-                Console.SetBufferSize(targetCols, targetBufH);
-            }
-
-            if (Console.WindowWidth != targetCols || Console.WindowHeight != targetRows)
-            {
-                Console.SetWindowSize(targetCols, targetRows);
-            }
-
-            Console.SetWindowPosition(0, 0);
-        }
-        catch
-        {
-        }
-    }
-
     public static void SetCursorVisibleSafe(bool visible)
     {
         try

@@ -39,15 +39,6 @@ public sealed class TgProxyConfig
     public bool NoDirect { get; init; }
 }
 
-public readonly record struct TgProxyStatsSnapshot(
-    bool IsRunning,
-    string Host,
-    int Port,
-    long ConnectionsActive,
-    long ConnectionsTotal,
-    long BytesUp,
-    long BytesDown);
-
 /// <summary>
 /// Full native C# MTProto WebSocket + FakeTLS + Cloudflare fallback proxy engine,
 /// faithfully ported from zapret 1.4.2 tg-proxy.js with live connection/traffic telemetry.
@@ -138,23 +129,9 @@ public sealed class TgWsProxyService : IDisposable
     private string? _preferredCfDomain;
     private volatile bool _tryFrontingFirst;
 
-    private long _connActive;
-    private long _connTotal;
-    private long _bytesUp;
-    private long _bytesDown;
-
     public bool IsRunning => _isRunning && _listener != null;
     public string? LastStartFailureReason { get; private set; }
     public bool LastStartOwnedByExternalZapret { get; private set; }
-
-    public TgProxyStatsSnapshot GetStats() => new(
-        IsRunning,
-        _listenHost,
-        _listenPort,
-        Math.Max(0, Interlocked.Read(ref _connActive)),
-        Interlocked.Read(ref _connTotal),
-        Interlocked.Read(ref _bytesUp),
-        Interlocked.Read(ref _bytesDown));
 
     public static string NormalizeRaw32Secret(string? secret)
     {
@@ -212,11 +189,6 @@ public sealed class TgWsProxyService : IDisposable
             _cfDomainFailUntil.Clear();
             ClearWsPool();
             _tryFrontingFirst = false;
-
-            Interlocked.Exchange(ref _connActive, 0);
-            Interlocked.Exchange(ref _connTotal, 0);
-            Interlocked.Exchange(ref _bytesUp, 0);
-            Interlocked.Exchange(ref _bytesDown, 0);
 
             IPAddress bindAddr = IPAddress.TryParse(host, out IPAddress? parsedIp) ? parsedIp : IPAddress.Loopback;
             LastStartFailureReason = null;
@@ -433,7 +405,6 @@ public sealed class TgWsProxyService : IDisposable
         }
         _activeClients.Clear();
 
-        Interlocked.Exchange(ref _connActive, 0);
         if (!silent)
         {
             log?.Invoke("MTProto прокси остановлен", LogLevel.Warning);
@@ -476,9 +447,6 @@ public sealed class TgWsProxyService : IDisposable
 
     private async Task HandleClientAsync(Socket client, byte[] primarySecret, CancellationToken ct)
     {
-        Interlocked.Increment(ref _connTotal);
-        Interlocked.Increment(ref _connActive);
-
         IMtprotoStream? io = null;
         try
         {
@@ -663,7 +631,6 @@ public sealed class TgWsProxyService : IDisposable
         }
         finally
         {
-            Interlocked.Decrement(ref _connActive);
             _activeClients.TryRemove(client, out _);
             try { client.Close(); } catch { }
             client.Dispose();
@@ -717,7 +684,6 @@ public sealed class TgWsProxyService : IDisposable
                     int read = await io.ReadAsync(buf.AsMemory(0, bufSize), bridgeCts.Token).ConfigureAwait(false);
                     if (read <= 0) break;
 
-                    Interlocked.Add(ref _bytesUp, read);
                     byte[] enc = TransformBridgeChunkCopy(ctx, buf, read, isUpstream: true);
 
                     List<byte[]> parts = splitter.Split(enc);
@@ -750,7 +716,6 @@ public sealed class TgWsProxyService : IDisposable
                     byte[]? data = await ws.RecvBinaryAsync(bridgeCts.Token).ConfigureAwait(false);
                     if (data == null) break;
 
-                    Interlocked.Add(ref _bytesDown, data.Length);
                     ctx.TgDec.Process(data, data);
                     ctx.CltEnc.Process(data, data);
 
@@ -856,7 +821,6 @@ public sealed class TgWsProxyService : IDisposable
                     {
                         int n = await io.ReadAsync(buf.AsMemory(0, sockBuf), bridgeCts.Token).ConfigureAwait(false);
                         if (n <= 0) break;
-                        Interlocked.Add(ref _bytesUp, n);
                         TransformBridgeChunkInPlace(ctx, buf, n, isUpstream: true);
                         await remStream.WriteAsync(buf.AsMemory(0, n), bridgeCts.Token).ConfigureAwait(false);
                     }
@@ -878,7 +842,6 @@ public sealed class TgWsProxyService : IDisposable
                     {
                         int n = await remStream.ReadAsync(buf.AsMemory(0, sockBuf), bridgeCts.Token).ConfigureAwait(false);
                         if (n <= 0) break;
-                        Interlocked.Add(ref _bytesDown, n);
                         TransformBridgeChunkInPlace(ctx, buf, n, isUpstream: false);
                         await io.WriteAsync(buf.AsMemory(0, n), bridgeCts.Token).ConfigureAwait(false);
                     }

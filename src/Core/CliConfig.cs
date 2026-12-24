@@ -15,13 +15,12 @@ public sealed class CliConfig
     public string ActiveStrategy { get; set; } = "general (ALT11)";
     public int GameFilterMode { get; set; } = 0;   // 0=disabled, 1=all, 2=tcp, 3=udp
     public int IpSetMode { get; set; } = 0;        // 0=none, 1=loaded, 2=any
-    public string YoutubeWsMode { get; set; } = "ws-disorder"; // disabled, ws-disorder, ws-disorder2, ws-fake
+    public string YoutubeWsMode { get; set; } = "ws-disorder"; // always enabled (ws-disorder / ws-disorder2 / ws-fake)
     public bool AutostartService { get; set; } = true;
     public bool FlushDnsOnStart { get; set; } = true;
     public bool DisableQuic { get; set; } = true;
     public string Language { get; set; } = "ru";   // ru, en
     public bool UseArrowNavigation { get; set; } = false;
-    public bool ShowAnimations { get; set; } = true;
     public bool CheckUpdatesOnStart { get; set; } = true;
     public string InstalledFlowsealVersion { get; set; } = UpdatesService.DefaultFlowsealVersion;
     public string InstalledCoreVersion { get; set; } = UpdatesService.DefaultCoreVersion;
@@ -74,20 +73,6 @@ public sealed class CliConfig
     {
         TgProxyConfig c = ToTgProxyConfig();
         return TgWsProxyService.BuildTgLink(c.Host, c.Port, c.Secret, c.FakeTlsDomain);
-    }
-
-    public void ResetTgDefaults()
-    {
-        TgEnabled = false;
-        TgAutoStart = false;
-        TgCfProxyFallback = true;
-        TgHost = "127.0.0.1";
-        TgPort = 1443;
-        TgSecret = "fbe0ef2d648014f07fb6f0e41aa2ec03";
-        TgDcIps = "2:149.154.167.220, 4:149.154.167.220";
-        TgPoolSize = 8;
-        TgBufferKb = 512;
-        TgFakeTlsDomain = string.Empty;
     }
 
     public static string StripStrategyParens(string? name)
@@ -165,7 +150,6 @@ public sealed class CliConfig
         AutostartService = true;
         FlushDnsOnStart = true;
         DisableQuic = true;
-        ShowAnimations = true;
         UseArrowNavigation = false;
         CheckUpdatesOnStart = true;
         WarpBetaEnabled = true;
@@ -206,15 +190,21 @@ public sealed class CliConfig
                     string normalizedWarpMode = string.Equals(cfg.WarpEngineMode?.Trim(), "awg", StringComparison.OrdinalIgnoreCase)
                         ? "awg"
                         : "cf";
+                    string normalizedYtWs = string.IsNullOrWhiteSpace(cfg.YoutubeWsMode) ||
+                                            string.Equals(cfg.YoutubeWsMode.Trim(), "disabled", StringComparison.OrdinalIgnoreCase)
+                        ? "ws-disorder"
+                        : cfg.YoutubeWsMode.Trim();
                     bool changed = !string.Equals(cfg.ActiveStrategy, normalizedStrat, StringComparison.Ordinal) ||
                                    !string.Equals(cfg.Language, normalizedLang, StringComparison.Ordinal) ||
                                    !string.Equals(cfg.WarpEngineMode, normalizedWarpMode, StringComparison.Ordinal) ||
+                                   !string.Equals(cfg.YoutubeWsMode, normalizedYtWs, StringComparison.Ordinal) ||
                                    cfg.GameFilterMode != clampedGameFilter ||
                                    cfg.IpSetMode != clampedIpSet ||
                                    cfg.TgPort != clampedPort;
                     cfg.ActiveStrategy = normalizedStrat;
                     cfg.Language = normalizedLang;
                     cfg.WarpEngineMode = normalizedWarpMode;
+                    cfg.YoutubeWsMode = normalizedYtWs;
                     cfg.GameFilterMode = clampedGameFilter;
                     cfg.IpSetMode = clampedIpSet;
                     cfg.TgPort = clampedPort;
@@ -265,7 +255,6 @@ public sealed class CliConfig
 
     public string YoutubeWsLabel => (YoutubeWsMode ?? string.Empty).Trim().ToLowerInvariant() switch
     {
-        "disabled" => "disabled",
         "ws-fake" => "ws-fake",
         "ws-disorder2" => "ws-disorder2",
         _ => "ws-disorder"

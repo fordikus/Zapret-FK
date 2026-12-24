@@ -21,7 +21,7 @@ internal static class Program
         }
 
         Ansi.InitConsole();
-        Console.Title = $"ZapretFK {UpdatesService.CurrentAppVersion}";
+        Console.Title = "ZapretFK";
 
         CliPaths.EnsureDirectories();
         CliConfig cfg = CliConfig.Load();
@@ -133,10 +133,7 @@ internal static class Program
             engine.GenerateFlowsealBatchFiles(cfg);
         }
 
-        ZapretStatus? initialStatus = null;
-        _ = args;
-
-        using var app = new MenuApp(cfg, engine, tgManager, initialStatus, warpManager);
+        using var app = new MenuApp(cfg, engine, tgManager, null, warpManager);
         await app.RunAsync().ConfigureAwait(false);
         return 0;
     }
@@ -214,8 +211,7 @@ internal static class Program
         Console.WriteLine($"ZapretFK {UpdatesService.CurrentAppVersion} — Менеджер обхода DPI (Flowseal + ZapretFK)");
         Console.WriteLine();
         Console.WriteLine("Использование:");
-        Console.WriteLine("  ZapretFK.exe              Запуск интерактивного меню с заставкой");
-        Console.WriteLine("  ZapretFK.exe --no-splash  Запуск сразу в меню без заставки");
+        Console.WriteLine("  ZapretFK.exe              Запуск интерактивного меню");
         Console.WriteLine("  ZapretFK.exe --status     Показать статус служб и стратегий");
         Console.WriteLine("  ZapretFK.exe --gen-bats   Сгенерировать strategies/*.bat из JSON");
         Console.WriteLine("  ZapretFK.exe --start      Запустить winws.exe с текущей стратегией");

@@ -25,11 +25,7 @@ public readonly record struct WarpStatus(
     bool AmneziaInstalled,
     bool AmneziaConfigExists,
     bool AmneziaServiceRunning,
-    string AmneziaEndpoint)
-{
-    public bool AnyRunning => UsqueServiceRunning || AmneziaServiceRunning;
-    public string ActiveEngineCode => UsqueServiceRunning ? "cf" : (AmneziaServiceRunning ? "awg" : "none");
-}
+    string AmneziaEndpoint);
 
 /// <summary>
 /// Manages Cloudflare WARP (usque MASQUE nativetun with full Windows routing/DNS)
@@ -42,7 +38,6 @@ public sealed class WarpManager
     public const string UsqueAdapterName = "ZapretFK_WARP";
     public const string AmneziaTunnelName = "ZapretFK_AWG";
     public static string AmneziaServiceName => $"AmneziaWGTunnel${AmneziaTunnelName}";
-    public const string WarpConfigGeneratorUrl = "https://warp-generation-config.github.io/";
     private const string RoutingActiveMarker = "ZapretFK WARP routing active";
     private static string UsqueForceHttp2FlagPath => Path.Combine(CliPaths.WarpDataDir, "usque-force-http2");
     private static string UsqueServiceLogPath => Path.Combine(CliPaths.WarpDataDir, "usque-service.log");
@@ -308,7 +303,52 @@ public sealed class WarpManager
         return lastMeaningful ?? string.Empty;
     }
 
-    private static readonly string[] CloudflareApiPreferredIps = ["8.47.69.0", "8.6.112.0"];
+    private static readonly string[] CloudflareApiPreferredIps = ["8.47.69.0", "8.6.112.0", "162.159.137.105"];
+
+    private sealed class TlsSplitClientHelloStream(NetworkStream inner) : Stream
+    {
+        private bool _splitDone;
+
+        public override bool CanRead => inner.CanRead;
+        public override bool CanSeek => false;
+        public override bool CanWrite => inner.CanWrite;
+        public override long Length => inner.Length;
+        public override long Position { get => inner.Position; set => throw new NotSupportedException(); }
+        public override void Flush() => inner.Flush();
+        public override Task FlushAsync(CancellationToken ct) => inner.FlushAsync(ct);
+        public override int Read(byte[] buffer, int offset, int count) => inner.Read(buffer, offset, count);
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken ct) => inner.ReadAsync(buffer, offset, count, ct);
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct = default) => inner.ReadAsync(buffer, ct);
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => inner.Write(buffer, offset, count);
+
+        public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken ct = default)
+        {
+            // Fragment the very first TLS ClientHello record across tiny TCP segments to bypass SNI DPI without WinDivert
+            if (!_splitDone && buffer.Length > 24 && buffer.Span[0] == 0x16)
+            {
+                _splitDone = true;
+                int split1 = 2;
+                int split2 = Math.Min(16, buffer.Length - split1);
+                await inner.WriteAsync(buffer[..split1], ct).ConfigureAwait(false);
+                await inner.FlushAsync(ct).ConfigureAwait(false);
+                await Task.Delay(3, ct).ConfigureAwait(false);
+                await inner.WriteAsync(buffer.Slice(split1, split2), ct).ConfigureAwait(false);
+                await inner.FlushAsync(ct).ConfigureAwait(false);
+                await Task.Delay(3, ct).ConfigureAwait(false);
+                await inner.WriteAsync(buffer[(split1 + split2)..], ct).ConfigureAwait(false);
+                return;
+            }
+            await inner.WriteAsync(buffer, ct).ConfigureAwait(false);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) inner.Dispose();
+            base.Dispose(disposing);
+        }
+    }
 
     private static HttpClient CreateCloudflareApiHttpClient(TimeSpan timeout)
     {
@@ -355,7 +395,7 @@ public sealed class WarpManager
                         using var stepCts = CancellationTokenSource.CreateLinkedTokenSource(token);
                         stepCts.CancelAfter(TimeSpan.FromMilliseconds(2200));
                         await sock.ConnectAsync(new IPEndPoint(ip, context.DnsEndPoint.Port), stepCts.Token).ConfigureAwait(false);
-                        return new NetworkStream(sock, ownsSocket: true);
+                        return new TlsSplitClientHelloStream(new NetworkStream(sock, ownsSocket: true));
                     }
                     catch (Exception ex)
                     {
@@ -374,7 +414,7 @@ public sealed class WarpManager
     {
         try
         {
-            using HttpClient client = CreateCloudflareApiHttpClient(TimeSpan.FromSeconds(6));
+            using HttpClient client = CreateCloudflareApiHttpClient(TimeSpan.FromSeconds(10));
             client.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", "WARP for Android");
             client.DefaultRequestHeaders.TryAddWithoutValidation("CF-Client-Version", "a-6.35-4471");
 
@@ -1150,8 +1190,28 @@ public sealed class WarpManager
 
         var tasks = endpoints.Select(async url =>
         {
-            using var handler = new SocketsHttpHandler { UseProxy = true, AllowAutoRedirect = true };
-            using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(4) };
+            using var handler = new SocketsHttpHandler
+            {
+                UseProxy = true,
+                AllowAutoRedirect = true,
+                ConnectTimeout = TimeSpan.FromSeconds(3),
+                ConnectCallback = async (ctx, token) =>
+                {
+                    IPAddress[] addrs = await Dns.GetHostAddressesAsync(ctx.DnsEndPoint.Host, AddressFamily.InterNetwork, token).ConfigureAwait(false);
+                    var sock = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
+                    try
+                    {
+                        await sock.ConnectAsync(addrs[0], ctx.DnsEndPoint.Port, token).ConfigureAwait(false);
+                        return new TlsSplitClientHelloStream(new NetworkStream(sock, ownsSocket: true));
+                    }
+                    catch
+                    {
+                        sock.Dispose();
+                        throw;
+                    }
+                }
+            };
+            using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(5) };
             client.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", "ZapretFK");
             if (sendWarpClientHeader)
             {
@@ -1313,43 +1373,6 @@ public sealed class WarpManager
         int octet = RandomNumberGenerator.GetInt32(1, 11);
         int port = DefaultWarpPorts[RandomNumberGenerator.GetInt32(DefaultWarpPorts.Length)];
         return $"{prefix}{octet}:{port}";
-    }
-
-    public static (bool Ok, string Message) ImportAmneziaConfig(string sourcePath)
-    {
-        if (string.IsNullOrWhiteSpace(sourcePath))
-        {
-            return (false, "Путь к файлу .conf не указан.");
-        }
-
-        string cleaned = sourcePath.Trim().Trim('"');
-        if (!File.Exists(cleaned))
-        {
-            return (false, $"Файл не найден: {cleaned}");
-        }
-
-        try
-        {
-            string raw = File.ReadAllText(cleaned, Encoding.UTF8);
-            if (!raw.Contains("[Interface]", StringComparison.OrdinalIgnoreCase) ||
-                !raw.Contains("PrivateKey", StringComparison.OrdinalIgnoreCase) ||
-                !raw.Contains("[Peer]", StringComparison.OrdinalIgnoreCase) ||
-                !raw.Contains("PublicKey", StringComparison.OrdinalIgnoreCase))
-            {
-                return (false, "Файл не похож на конфиг WireGuard / AmneziaWG (.conf).");
-            }
-
-            CliPaths.EnsureWarpDirectories();
-            File.WriteAllText(CliPaths.WarpAmneziaConfigPath, raw.Replace("\r\n", "\n"), new UTF8Encoding(false));
-            string ep = ReadEndpointFromConf(CliPaths.WarpAmneziaConfigPath);
-            return (true, string.IsNullOrEmpty(ep)
-                ? "Конфиг AmneziaWG импортирован."
-                : $"Конфиг AmneziaWG импортирован ({ep}).");
-        }
-        catch (Exception ex)
-        {
-            return (false, $"Ошибка чтения конфига: {ex.Message}");
-        }
     }
 
     private const string DefaultAwgI1 =

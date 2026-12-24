@@ -159,6 +159,7 @@ public sealed partial class MenuApp
                 }
                 else
                 {
+                    await PromptStopZapretBeforeWarpIfRunningAsync().ConfigureAwait(false);
                     RenderScreen(wst, T("Запуск Cloudflare WARP...", "Starting Cloudflare WARP..."));
                     (bool ok, string msg) = await _warpManager.StartCloudflareWarpAsync(
                         _cfg,
@@ -183,6 +184,7 @@ public sealed partial class MenuApp
                 }
                 else
                 {
+                    await PromptStopZapretBeforeWarpIfRunningAsync().ConfigureAwait(false);
                     RenderScreen(wst, T("Запуск AmneziaWG и подбор лучшего узла...", "Starting AmneziaWG and picking best endpoint..."));
                     (bool ok, string msg) = await _warpManager.StartAmneziaWgAsync(
                         _cfg,
@@ -196,6 +198,27 @@ public sealed partial class MenuApp
                     }
                 }
             }
+        }
+    }
+
+    private async Task PromptStopZapretBeforeWarpIfRunningAsync()
+    {
+        ZapretStatus st = await _engine.GetStatusAsync().ConfigureAwait(false);
+        if (!st.ServiceRunning && !st.WinwsRunning)
+        {
+            return;
+        }
+
+        Ansi.WriteFullFrame(string.Empty, fullClear: true);
+        int choice = PickYesNo(
+            T("Zapret сейчас активен. Остановить Zapret на время работы WARP? (Иначе сайты внутри WARP могут сбоить)",
+              "Zapret is currently running. Stop Zapret while using WARP? (Otherwise sites inside WARP may break)"),
+            T("Да, остановить Zapret (рекомендуется)", "Yes, stop Zapret (recommended)"),
+            T("Нет, оставить оба включёнными", "No, keep both running"));
+        if (choice == 0)
+        {
+            await _engine.StopAsync(removeService: true).ConfigureAwait(false);
+            Log(T("Zapret остановлен на время WARP", "Zapret stopped for WARP"), LogLevel.Info);
         }
     }
 

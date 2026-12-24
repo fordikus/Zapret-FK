@@ -343,6 +343,23 @@ public sealed partial class MenuApp
 
         if (st.ForeignZapret)
         {
+            Ansi.WriteFullFrame(string.Empty, fullClear: true);
+            int ans = PickYesNo(
+                T("Сейчас запущен сторонний Zapret (например, Flowseal). Остановить его и запустить ZapretFK?",
+                  "Another Zapret process/service is active. Stop it and start ZapretFK?"),
+                T("Да, перехватить и запустить", "Yes, take over and start"),
+                T("Нет, оставить как есть", "No, keep running"));
+            if (ans == 0)
+            {
+                await TakeoverForeignAsync().ConfigureAwait(false);
+                (bool startOk, string startMsg) = await _engine.StartAsync(_cfg, asService: true).ConfigureAwait(false);
+                string disp = CliConfig.FormatStrategyDisplayName(_cfg.ActiveStrategy);
+                Log(startOk ? $"{T("Zapret запущен", "Zapret started")} ({disp})" : startMsg, startOk ? LogLevel.Success : LogLevel.Error);
+            }
+            else
+            {
+                Log(T("Запуск отменён: активен сторонний Zapret (Y — перехват)", "Start cancelled: foreign Zapret active (Y to take over)"), LogLevel.Warning);
+            }
             return;
         }
 
@@ -360,6 +377,37 @@ public sealed partial class MenuApp
         }
         else
         {
+            EnvironmentHealthReport env = await SystemNetworkService.InspectEnvironmentAsync(checkDefender: false).ConfigureAwait(false);
+            if (env.MissingCoreFile != null)
+            {
+                Ansi.WriteFullFrame(string.Empty, fullClear: true);
+                int recChoice = PickYesNo(
+                    T($"Отсутствует файл ядра bin\\{env.MissingCoreFile} (возможно, удалил антивирус). Восстановить ядро с GitHub?",
+                      $"Missing core file bin\\{env.MissingCoreFile} (antivirus may have removed it). Restore core from GitHub?"),
+                    T("Да, восстановить ядро и запустить", "Yes, restore core and start"),
+                    T("Нет, вернуться в меню", "No, return to menu"));
+                if (recChoice == 0)
+                {
+                    DefenderExclusionState defState = await SystemNetworkService.GetDefenderExclusionStateAsync().ConfigureAwait(false);
+                    if (defState == DefenderExclusionState.NotIncluded)
+                    {
+                        await SystemNetworkService.AddDefenderExclusionAsync(CliPaths.RootDir, Log, IsEn).ConfigureAwait(false);
+                    }
+                    Log(T("Восстановление ядра Zapret...", "Restoring Zapret core..."), LogLevel.Info);
+                    (bool updOk, string? _, string updMsg) = await UpdatesService.UpdateCoreAsync(_engine, _cfg, Log).ConfigureAwait(false);
+                    if (!updOk)
+                    {
+                        Log(updMsg, LogLevel.Error);
+                        return;
+                    }
+                }
+                else
+                {
+                    Log(SystemNetworkService.FormatBlockingReason(env, IsEn) ?? T("Не хватает файлов ядра", "Missing core files"), LogLevel.Error);
+                    return;
+                }
+            }
+
             Log($"{T("Запуск Zapret", "Starting Zapret")} ({stratDisp})...", LogLevel.Info);
             DrawMainDashboard(st, tg, warp, BuildMainMenuItems(st, tg, warp), _mainSelected, fullClear: false);
             (bool ok, string msg) = await _engine.StartAsync(_cfg, asService: true).ConfigureAwait(false);

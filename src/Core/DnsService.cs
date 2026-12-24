@@ -81,7 +81,7 @@ public static class DnsService
 
         if (isDhcp || isRouterOrLocalDns)
         {
-            return new DnsStatusInfo(adapterName, true, servers, "dhcp", russianUi ? "По умолчанию" : "Default");
+            return new DnsStatusInfo(adapterName, true, servers, "dhcp", russianUi ? "Авто" : "Auto");
         }
 
         string primary = servers[0];

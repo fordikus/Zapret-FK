@@ -62,8 +62,6 @@ public static class DiagnosticsTools
     private static readonly byte[] DpiRandomPayload = CreateRandomPayload(DpiPayloadBytes);
 
     private static readonly HttpClient SharedHttpClient = CreateProbeClient(SslProtocols.Tls12 | SslProtocols.Tls13, freshConnections: false, 3200);
-    private static readonly HttpClient SharedTls12Client = CreateProbeClient(SslProtocols.Tls12, freshConnections: false, 3200);
-    private static readonly HttpClient SharedTls13Client = CreateProbeClient(SslProtocols.Tls13, freshConnections: false, 3200);
 
     private static IReadOnlyList<DpiSuiteTarget>? _cachedDpiTargets;
     private static long _dpiTargetsFetchedTick;
@@ -434,16 +432,6 @@ public static class DiagnosticsTools
         return false;
     }
 
-    private static int MinPositive(params int[] values)
-    {
-        int best = int.MaxValue;
-        foreach (int v in values)
-        {
-            if (v > 0 && v < best) best = v;
-        }
-        return best == int.MaxValue ? 1 : best;
-    }
-
     private static async Task<IPAddress?> ResolveCachedIpv4Async(string host, CancellationToken ct)
     {
         if (IPAddress.TryParse(host, out IPAddress? literal)) return literal;
@@ -555,32 +543,6 @@ public static class DiagnosticsTools
             pos += rdLen;
         }
         return null;
-    }
-
-    private static async Task<int?> MeasureTcpConnectAsync(string host, int port, int timeoutMs, CancellationToken ct)
-    {
-        try
-        {
-            using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            linkedCts.CancelAfter(timeoutMs);
-
-            IPAddress? addr = await ResolveCachedIpv4Async(host, linkedCts.Token).ConfigureAwait(false);
-            if (addr == null) return null;
-
-            using var sock = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp)
-            {
-                NoDelay = true
-            };
-
-            var sw = Stopwatch.StartNew();
-            await sock.ConnectAsync(addr, port, linkedCts.Token).AsTask().WaitAsync(linkedCts.Token).ConfigureAwait(false);
-            sw.Stop();
-            return (int)Math.Max(1, sw.ElapsedMilliseconds);
-        }
-        catch
-        {
-            return null;
-        }
     }
 
     public static async Task<ProtocolProbeResult> ProbeEndpointQuickAsync(

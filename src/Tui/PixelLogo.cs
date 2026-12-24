@@ -45,24 +45,6 @@ public static class PixelLogo
         "..##########.."
     ];
 
-    private static readonly string[] BodyOnlyMask =
-    [
-        "..............",
-        "..............",
-        "..............",
-        "..............",
-        "..............",
-        "..............",
-        "..##########..",
-        "..##########..",
-        ".#####..#####.",
-        ".#####..#####.",
-        ".#####..#####.",
-        ".#####..#####.",
-        "..##########..",
-        "..##########.."
-    ];
-
     /// <summary>
     /// Smooth 7-row lock latch animation using solid background-colored spaces (no glyph edges / zero ClearType color bars).
     /// openProgress = 0.0 (closed) .. 1.0 (open).
@@ -179,113 +161,6 @@ public static class PixelLogo
         }
 
         return result;
-    }
-
-    /// <summary>
-    /// Smooth pixel-drop startup frame: lock pixels rain down and lock bottom-to-top into half-blocks.
-    /// </summary>
-    public static string[] RenderDropLines(double progress, int shimmerOffset = -1, bool isOpen = false)
-    {
-        string[] mask = isOpen ? OpenLockMask : ClosedLockMask;
-        int rows = mask.Length;
-        int cols = mask[0].Length;
-        int termRows = rows / 2;
-        var result = new string[termRows];
-
-        for (int tr = 0; tr < termRows; tr++)
-        {
-            int rTop = tr * 2;
-            int rBot = tr * 2 + 1;
-            var sb = new StringBuilder();
-
-            for (int c = 0; c < cols; c++)
-            {
-                char chTop = mask[rTop][c];
-                char chBot = mask[rBot][c];
-                bool tMaskOn = chTop != '.';
-                bool bMaskOn = chBot != '.';
-
-                if (!tMaskOn && !bMaskOn)
-                {
-                    sb.Append(' ');
-                    continue;
-                }
-
-                double colDelay = ((c * 5 + 3) % 6) * 0.85;
-                double dTop = (colDelay + (11.0 - rTop) * 1.1) - progress;
-                double dBot = (colDelay + (11.0 - rBot) * 1.1) - progress;
-                bool tLanded = tMaskOn && dTop <= 0.0;
-                bool bLanded = bMaskOn && dBot <= 0.0;
-
-                if (tLanded || bLanded)
-                {
-                    (int r1, int g1, int b1) = tLanded ? GetSettledColor(rTop, c, chTop, dTop, shimmerOffset) : default;
-                    (int r2, int g2, int b2) = bLanded ? GetSettledColor(rBot, c, chBot, dBot, shimmerOffset) : default;
-
-                    if (tLanded && bLanded)
-                    {
-                        if (r1 == r2 && g1 == g2 && b1 == b2)
-                        {
-                            sb.Append(Ansi.Rgb(r1, g1, b1)).Append('█').Append(Ansi.Reset);
-                        }
-                        else
-                        {
-                            sb.Append(Ansi.Rgb(r1, g1, b1)).Append(Ansi.BgRgb(r2, g2, b2)).Append('▀').Append(Ansi.Reset);
-                        }
-                    }
-                    else if (tLanded)
-                    {
-                        sb.Append(Ansi.Rgb(r1, g1, b1)).Append('▀').Append(Ansi.Reset);
-                    }
-                    else
-                    {
-                        sb.Append(Ansi.Rgb(r2, g2, b2)).Append('▄').Append(Ansi.Reset);
-                    }
-                    continue;
-                }
-
-                double minD = Math.Min(tMaskOn ? dTop : 99.0, bMaskOn ? dBot : 99.0);
-                if (minD > 3.8)
-                {
-                    sb.Append(' ');
-                    continue;
-                }
-
-                char kind = tMaskOn ? chTop : chBot;
-                double fade = 1.0 - Math.Clamp(minD / 3.8, 0.0, 1.0);
-                char trail = minD < 1.6 ? (Ansi.IsLegacyConsole ? '+' : '▫') : '·';
-
-                if (kind == 'S')
-                {
-                    int v = (int)Math.Round(80 + 120 * fade);
-                    sb.Append(Ansi.Rgb(v, v + 5, v + 10)).Append(trail).Append(Ansi.Reset);
-                }
-                else
-                {
-                    int gr = (int)Math.Round(28 + 38 * fade);
-                    int gg = (int)Math.Round(95 + 115 * fade);
-                    int gb = (int)Math.Round(135 + 110 * fade);
-                    sb.Append(Ansi.Rgb(gr, gg, gb)).Append(trail).Append(Ansi.Reset);
-                }
-            }
-
-            result[tr] = sb.ToString();
-        }
-
-        return result;
-    }
-
-    private static (int R, int G, int B) GetSettledColor(int r, int c, char kind, double diff, int shimmerOffset)
-    {
-        (int red, int green, int blue) = GetPixelColor(r, c, kind, shimmerOffset);
-        if (diff > -3.5)
-        {
-            int glow = (int)Math.Round(45.0 * Math.Exp(diff * 0.65));
-            red = Math.Min(255, red + glow);
-            green = Math.Min(255, green + glow);
-            blue = Math.Min(255, blue + (int)(glow * 0.85));
-        }
-        return (red, green, blue);
     }
 
     private static (int R, int G, int B) GetPixelColor(int r, int c, char kind, int shimmerOffset, int flashBoost = 0)

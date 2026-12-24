@@ -78,11 +78,16 @@ public sealed partial class MenuApp : IDisposable
     {
         if (_initialLogsSeeded) return;
         _initialLogsSeeded = true;
+        bool isFirstLaunch = !System.IO.File.Exists(CliPaths.ConfigPath);
         CliPaths.EnsureRuntimeEnvironment(Log);
         if (!st.ForeignZapret && (st.ServiceRunning || st.WinwsRunning))
         {
             string strat = CliConfig.FormatStrategyDisplayName(_cfg.ActiveStrategy);
             Log(T($"Zapret активен ({strat})", $"Zapret active ({strat})"), LogLevel.Success);
+        }
+        else if (isFirstLaunch)
+        {
+            Log(T("Если сайты не откроются — выберите пункт 3 (Автоподбор)", "If sites don't open — run item 3 (Benchmark)"), LogLevel.Info);
         }
 
         if (!SystemNetworkService.IsAsciiPath(CliPaths.RootDir))

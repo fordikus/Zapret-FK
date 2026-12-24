@@ -10,32 +10,97 @@ namespace ZapretFK.Cli.Tui;
 
 public sealed partial class MenuApp
 {
+    private string RenderFiltersScreenFrame(ZapretStatus st, bool win11Opt, DnsStatusInfo dnsInfo, int sel)
+    {
+        (int winW, _) = GetConsoleSize();
+        int maxLineLen = Math.Max(30, winW - 3);
+        int divLen = Math.Min(74, Math.Max(32, winW - 6));
+
+        var sb = new StringBuilder();
+        sb.AppendLine(Ansi.ClearLine);
+        sb.AppendLine(Ansi.TruncateVisible($"  {Ansi.Text}{Ansi.Bold}{T("ФИЛЬТРЫ И СЕТЬ", "FILTERS & NETWORK")}{Ansi.Reset}", maxLineLen) + Ansi.ClearLine);
+        string sub = PickHint("Нажмите Enter для переключения", "Press Enter to toggle", "Нажмите цифру для настройки", "Press a digit to configure");
+        sb.AppendLine(Ansi.TruncateVisible($"  {Ansi.Muted}{sub}{Ansi.Reset}", maxLineLen) + Ansi.ClearLine);
+        sb.AppendLine($"  {Ansi.Line}{new string('─', divLen)}{Ansi.Reset}{Ansi.ClearLine}");
+        sb.AppendLine(Ansi.ClearLine);
+
+        string[] items =
+        [
+            FormatAlignedOption("Game Filter", 15, _cfg.GameFilterLabel, Ansi.Text, 10, T("Обход для онлайн-игр", "Bypass for online games")),
+            FormatAlignedOption("IPSet Filter", 15, _cfg.IpSetLabel, Ansi.Text, 10, T("База IP-адресов и все сайты", "IP list or all-traffic filtering")),
+            FormatAlignedOption(T("Блокировка QUIC", "Block QUIC"), 15, st.QuicBlocked ? T("вкл", "on") : T("выкл", "off"), st.QuicBlocked ? Ansi.Ok : Ansi.Err, 10, T("Помогает, если тормозит YouTube", "Helps if YouTube buffers")),
+            FormatAlignedOption(T("DNS сервер", "DNS Server"), 15, Ansi.TruncateVisible(dnsInfo.DisplayName, 10), dnsInfo.IsDhcp ? Ansi.Text : Ansi.Ok, 10, T("Смена DNS и проверка пинга", "Change DNS & ping check")),
+            FormatAlignedOption(T("Сброс кэша DNS", "Flush DNS"), 15, _cfg.FlushDnsOnStart ? T("вкл", "on") : T("выкл", "off"), _cfg.FlushDnsOnStart ? Ansi.Ok : Ansi.Err, 10, T("Очистка кэша при запуске", "Clear DNS cache on start")),
+            FormatAlignedOption(T("Фикс сети Win11", "Win11 Net Fix"), 15, win11Opt ? T("вкл", "on") : T("выкл", "off"), win11Opt ? Ansi.Ok : Ansi.Muted, 10, T("Стабильная работа драйвера Win 11", "Stable WinDivert on Win 11")),
+            FormatAlignedOption(T("Рестарт сети", "Restart Net"), 15, Ansi.TruncateVisible(dnsInfo.AdapterName, 10), Ansi.Text, 10, T("Перезагрузить сетевой адаптер", "Restart physical network adapter"))
+        ];
+
+        void AppendSection(string heading, int startIdx, int count)
+        {
+            sb.AppendLine(Ansi.TruncateVisible($"  {Ansi.Accent}:: {heading}{Ansi.Reset}", maxLineLen) + Ansi.ClearLine);
+            for (int i = startIdx; i < startIdx + count; i++)
+            {
+                string row = Ansi.TruncateVisible(FormatMenuRow(items[i], i, items.Length, i == sel), maxLineLen);
+                sb.AppendLine(Ansi.SupportsAnsi ? row + Ansi.ClearLine : row.PadRight(maxLineLen));
+            }
+        }
+
+        AppendSection(T("ФИЛЬТРЫ ТРАФИКА", "TRAFFIC FILTERS"), 0, 3);
+        sb.AppendLine(Ansi.ClearLine);
+        AppendSection(T("СЕТЬ И DNS", "NETWORK & DNS"), 3, 4);
+        sb.AppendLine(Ansi.ClearLine);
+
+        string footer = _cfg.UseArrowNavigation
+            ? T("↑/↓ Выбор   Enter Изменить   Esc Назад", "↑/↓ Select   Enter Edit   Esc Back")
+            : T($"1-{items.Length} Выбор   Esc Назад", $"1-{items.Length} Select   Esc Back");
+        AppendFooter(sb, winW, footer);
+        return sb.ToString();
+    }
+
     private async Task FiltersScreenAsync()
     {
         int sel = 0;
+        const int totalItems = 7;
         while (true)
         {
             ZapretStatus st = await _engine.GetStatusAsync().ConfigureAwait(false);
             bool win11Opt = await SystemNetworkService.IsWinDivertNetworkOptimizationActiveAsync().ConfigureAwait(false);
             DnsStatusInfo dnsInfo = await DnsService.GetActiveDnsInfoAsync(!IsEn).ConfigureAwait(false);
-            bool ytWsOn = !string.Equals(_cfg.YoutubeWsLabel, "disabled", StringComparison.OrdinalIgnoreCase);
-            int choice = PickArrowMenu(
-                T("ФИЛЬТРЫ И СЕТЬ", "FILTERS & NETWORK"),
-                PickHint("Нажмите Enter для переключения", "Press Enter to toggle", "Нажмите цифру для переключения", "Press a digit to toggle"),
-                () =>
-                [
-                    FormatAlignedOption("Game Filter", 15, _cfg.GameFilterLabel, Ansi.Text, 10, T("Обход для онлайн-игр", "Bypass for online games")),
-                    FormatAlignedOption("IPSet Filter", 15, _cfg.IpSetLabel, Ansi.Text, 10, T("Обход по базе IP или всех сайтов", "IP list or all-traffic filtering")),
-                    FormatAlignedOption("YouTube WS", 15, ytWsOn ? T("вкл", "on") : T("выкл", "off"), ytWsOn ? Ansi.Ok : Ansi.Err, 10, T($"Ускорение видео YouTube ({_cfg.YoutubeWsLabel})", $"YouTube video boost ({_cfg.YoutubeWsLabel})")),
-                    FormatAlignedOption(T("Блокировка QUIC", "Block QUIC"), 15, st.QuicBlocked ? T("включена", "enabled") : T("выключена", "disabled"), st.QuicBlocked ? Ansi.Ok : Ansi.Err, 10, T("Помогает, если тормозит YouTube", "Helps if YouTube buffers")),
-                    FormatAlignedOption(T("Сброс кэша DNS", "Flush DNS"), 15, _cfg.FlushDnsOnStart ? T("вкл", "on") : T("выкл", "off"), _cfg.FlushDnsOnStart ? Ansi.Ok : Ansi.Err, 10, T("Очистка сетевого кэша при запуске", "Clear DNS cache on start")),
-                    FormatAlignedOption(T("Фикс сети Win11", "Win11 Net Fix"), 15, win11Opt ? T("включён", "enabled") : T("выкл", "off"), win11Opt ? Ansi.Ok : Ansi.Muted, 10, T("Стабильная работа драйвера Win 11", "Stable WinDivert on Win 11")),
-                    FormatAlignedOption(T("DNS сервер", "DNS Server"), 15, dnsInfo.DisplayName, dnsInfo.IsDhcp ? Ansi.Text : Ansi.Ok, 10, T("Смена DNS и проверка пинга", "Change DNS & ping check"))
-                ],
-                sel);
+            Ansi.WriteFullFrame(RenderFiltersScreenFrame(st, win11Opt, dnsInfo, sel), fullClear: true);
 
-            if (choice < 0) return;
-            sel = choice;
+            if (Console.IsInputRedirected) return;
+
+            int choice = -1;
+            while (true)
+            {
+                ConsoleKeyInfo key = Console.ReadKey(true);
+                if (key.Key == ConsoleKey.Escape) return;
+
+                if (_cfg.UseArrowNavigation)
+                {
+                    if (key.Key == ConsoleKey.UpArrow)
+                    {
+                        sel = (sel - 1 + totalItems) % totalItems;
+                        Ansi.WriteFullFrame(RenderFiltersScreenFrame(st, win11Opt, dnsInfo, sel), fullClear: true);
+                    }
+                    else if (key.Key == ConsoleKey.DownArrow)
+                    {
+                        sel = (sel + 1) % totalItems;
+                        Ansi.WriteFullFrame(RenderFiltersScreenFrame(st, win11Opt, dnsInfo, sel), fullClear: true);
+                    }
+                    else if (key.Key == ConsoleKey.Enter)
+                    {
+                        choice = sel;
+                        break;
+                    }
+                }
+                else if (TryGetMenuDigitKey(key, totalItems, out int num))
+                {
+                    choice = num;
+                    sel = num;
+                    break;
+                }
+            }
 
             if (choice == 0)
             {
@@ -88,37 +153,14 @@ public sealed partial class MenuApp
             }
             else if (choice == 2)
             {
-                string[] ytModes = ["ws-disorder", "ws-disorder2", "ws-fake", "disabled"];
-                int curIdx = Math.Max(0, Array.IndexOf(ytModes, _cfg.YoutubeWsLabel));
-                int mode = PickArrowMenu(
-                    "YOUTUBE WS · GOOGLEVIDEO",
-                    T("Выберите режим wssize-обхода видеосерверов YouTube", "Select YouTube video wssize bypass mode"),
-                    () =>
-                    [
-                        $"{"ws-disorder",-12} : {Ansi.Muted}{T("Рекомендуемый режим Flowseal 2.0", "Recommended Flowseal 2.0 mode")}{Ansi.Reset}{(curIdx == 0 ? $"  {Ansi.Ok}{Ansi.DotOn}{Ansi.Reset}" : "")}",
-                        $"{"ws-disorder2",-12} : {Ansi.Muted}{T("Расширенный multidisorder", "Extended multidisorder")}{Ansi.Reset}{(curIdx == 1 ? $"  {Ansi.Ok}{Ansi.DotOn}{Ansi.Reset}" : "")}",
-                        $"{"ws-fake",-12} : {Ansi.Muted}{T("Fake-пакет + multidisorder", "Fake packet + multidisorder")}{Ansi.Reset}{(curIdx == 2 ? $"  {Ansi.Ok}{Ansi.DotOn}{Ansi.Reset}" : "")}",
-                        $"{"disabled",-12} : {Ansi.Muted}{T("Отключён", "Disabled")}{Ansi.Reset}{(curIdx == 3 ? $"  {Ansi.Ok}{Ansi.DotOn}{Ansi.Reset}" : "")}"
-                    ],
-                    curIdx);
-                if (mode >= 0 && mode < ytModes.Length && ytModes[mode] != _cfg.YoutubeWsLabel)
-                {
-                    _cfg.YoutubeWsMode = ytModes[mode];
-                    _cfg.Save();
-                    _engine.GenerateFlowsealBatchFiles(_cfg);
-                    Log($"YouTube WS: {_cfg.YoutubeWsLabel}", LogLevel.Info);
-                    if (st.ServiceRunning || st.WinwsRunning)
-                    {
-                        await _engine.StartAsync(_cfg, asService: true).ConfigureAwait(false);
-                    }
-                }
-            }
-            else if (choice == 3)
-            {
                 _cfg.DisableQuic = !st.QuicBlocked;
                 _cfg.Save();
                 bool ok = await ZapretEngine.SetQuicFirewallRuleAsync(_cfg.DisableQuic).ConfigureAwait(false);
                 Log(ok ? $"QUIC UDP:443 -> {(_cfg.DisableQuic ? "Blocked" : "Open")}" : T("Ошибка настройки правила Брандмауэра QUIC", "Failed to update QUIC firewall rule"), ok ? LogLevel.Info : LogLevel.Error);
+            }
+            else if (choice == 3)
+            {
+                await DnsScreenAsync().ConfigureAwait(false);
             }
             else if (choice == 4)
             {
@@ -136,7 +178,8 @@ public sealed partial class MenuApp
             }
             else if (choice == 6)
             {
-                await DnsScreenAsync().ConfigureAwait(false);
+                Console.WriteLine($"\n  {Ansi.Muted}{T($"Перезагружаю адаптер {dnsInfo.AdapterName}...", $"Restarting adapter {dnsInfo.AdapterName}...")}{Ansi.Reset}");
+                await SystemNetworkService.RestartPrimaryNetworkAdapterAsync(dnsInfo.AdapterName, Log, IsEn).ConfigureAwait(false);
             }
         }
     }
@@ -209,7 +252,7 @@ public sealed partial class MenuApp
         string dhcpStatus = info.IsDhcp
             ? $"{Ansi.Ok}{Ansi.DotOn} {T("активен", "active")}{Ansi.Reset}"
             : string.Empty;
-        sb.AppendLine(FormatItemRow(0, $"{T("По умолчанию (DHCP)", "Default (DHCP)"),-20} : {Ansi.Muted}{T("автоматический", "automatic"),-14}{Ansi.Reset}  {dhcpStatus}"));
+        sb.AppendLine(FormatItemRow(0, $"{T("Авто (DHCP)", "Auto (DHCP)"),-20} : {Ansi.Muted}{T("автоматический", "automatic"),-14}{Ansi.Reset}  {dhcpStatus}"));
         sb.AppendLine($"  {Ansi.Line}{new string('─', subDivLen)}{Ansi.Reset}{Ansi.ClearLine}");
 
         for (int pIdx = 0; pIdx < DnsService.Presets.Length; pIdx++)
@@ -323,15 +366,17 @@ public sealed partial class MenuApp
         }
     }
 
+    internal (string FileName, string Desc)[] GetDomainListEntries() =>
+    [
+        ("list-general.txt", T("Общий список сайтов для обхода", "Main domain bypass list")),
+        ("list-exclude.txt", T("Сайты без обхода (исключения)", "Excluded domains (no bypass)")),
+        ("list-general-user.txt", T("Свои сайты (не удаляются при обнове)", "Custom sites (kept on update)")),
+        ("list-google.txt", T("YouTube, Google и видеосервисы", "YouTube, Google & video services"))
+    ];
+
     private void ListsScreen()
     {
-        (string FileName, string Desc)[] listEntries =
-        [
-            ("list-general-user.txt", T("Свои сайты для обхода", "Custom bypass domains")),
-            ("list-exclude-user.txt", T("Свои сайты без обхода", "Custom excluded domains")),
-            ("ipset-exclude-user.txt", T("Свои IP без обхода", "Custom excluded IPs")),
-            ("list-general.txt", T("Общий список сайтов", "General domain list"))
-        ];
+        (string FileName, string Desc)[] listEntries = GetDomainListEntries();
         int sel = 0;
         while (true)
         {

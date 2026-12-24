@@ -39,7 +39,7 @@ public readonly record struct WarpUpdateCheckOutcome(
 /// </summary>
 public static class UpdatesService
 {
-    public const string CurrentAppVersion = "v1.5.3";
+    public const string CurrentAppVersion = "v1.5.4";
     public const string DefaultFlowsealVersion = "v2.0.0";
     public const string DefaultCoreVersion = "v72.13";
     public const string DefaultCore2Version = "v1.0.9";

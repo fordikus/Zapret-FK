@@ -4,7 +4,7 @@ chcp 65001 >nul
 title ZapretFK
 
 :: Главная точка входа ZapretFK (интерактивное меню)
-:: Поддерживаемые аргументы: --no-splash, --status, --start, --stop, --tg-start, --tg-stop, --tg-status
+:: Поддерживаемые аргументы: --status, --start, --stop, --tg-start, --tg-stop, --tg-status
 
 set "ROOT=%~dp0"
 set "EXE=%ROOT%app\ZapretFK.exe"

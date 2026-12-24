@@ -288,19 +288,49 @@ public static class SystemNetworkService
         return false;
     }
 
+    private static DefenderExclusionState? _cachedDefenderExclusionState;
+    public static DefenderExclusionState? CachedDefenderExclusionState => _cachedDefenderExclusionState;
+
     public static async Task<DefenderExclusionState> GetDefenderExclusionStateAsync(
         string? folderPath = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        bool forceRefresh = false)
     {
+        bool isDefaultRoot = string.IsNullOrWhiteSpace(folderPath) ||
+                             string.Equals(Path.GetFullPath(folderPath), Path.GetFullPath(CliPaths.RootDir), StringComparison.OrdinalIgnoreCase);
+        if (!forceRefresh && isDefaultRoot && _cachedDefenderExclusionState.HasValue)
+        {
+            return _cachedDefenderExclusionState.Value;
+        }
+
         try
         {
             WinServiceState wdSvc = WindowsServiceHelper.QueryService("WinDefend");
             if (!wdSvc.Installed || !wdSvc.Running)
             {
+                if (isDefaultRoot) _cachedDefenderExclusionState = DefenderExclusionState.DefenderDisabled;
                 return DefenderExclusionState.DefenderDisabled;
             }
 
             string target = folderPath ?? CliPaths.RootDir;
+
+            try
+            {
+                using RegistryKey? key = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows Defender\Exclusions\Paths", writable: false);
+                if (key != null)
+                {
+                    string[] regPaths = key.GetValueNames();
+                    if (IsPathCoveredByExclusions(target, regPaths))
+                    {
+                        if (isDefaultRoot) _cachedDefenderExclusionState = DefenderExclusionState.Included;
+                        return DefenderExclusionState.Included;
+                    }
+                }
+            }
+            catch
+            {
+            }
+
             const string script = "try { (Get-MpPreference).ExclusionPath | ForEach-Object { $_ } } catch { exit 2 }";
             string encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(script));
             CmdResult res = await ProcessHelper.RunHiddenAsync(
@@ -311,16 +341,20 @@ public static class SystemNetworkService
                 ct).ConfigureAwait(false);
             if (!res.Ok)
             {
+                if (isDefaultRoot) _cachedDefenderExclusionState = DefenderExclusionState.Unknown;
                 return DefenderExclusionState.Unknown;
             }
 
             string[] paths = res.StdOut.Split(["\r\n", "\r", "\n"], StringSplitOptions.RemoveEmptyEntries);
-            return IsPathCoveredByExclusions(target, paths)
+            DefenderExclusionState result = IsPathCoveredByExclusions(target, paths)
                 ? DefenderExclusionState.Included
                 : DefenderExclusionState.NotIncluded;
+            if (isDefaultRoot) _cachedDefenderExclusionState = result;
+            return result;
         }
         catch
         {
+            if (isDefaultRoot) _cachedDefenderExclusionState = DefenderExclusionState.Unknown;
             return DefenderExclusionState.Unknown;
         }
     }
@@ -362,8 +396,8 @@ public static class SystemNetworkService
         if (env.MissingCoreFile != null)
         {
             return en
-                ? $"Missing bin\\{env.MissingCoreFile} (check antivirus / Windows Defender)"
-                : $"Отсутствует bin\\{env.MissingCoreFile} (возможно, удалил Windows Defender)";
+                ? $"Missing bin\\{env.MissingCoreFile} (check antivirus: Kaspersky, Defender, etc.)"
+                : $"Отсутствует bin\\{env.MissingCoreFile} (возможно, удалил антивирус — Kaspersky / Defender)";
         }
 
         if (!env.BfeRunning)
@@ -412,6 +446,10 @@ public static class SystemNetworkService
 
             if (ok)
             {
+                if (string.Equals(target, Path.GetFullPath(CliPaths.RootDir), StringComparison.OrdinalIgnoreCase))
+                {
+                    _cachedDefenderExclusionState = DefenderExclusionState.Included;
+                }
                 string okMsg = en
                     ? "Folder added to Windows Defender exclusions."
                     : "Папка добавлена в исключения Windows Defender.";
@@ -430,6 +468,79 @@ public static class SystemNetworkService
             string msg = ex.Message;
             log?.Invoke(msg, LogLevel.Warning);
             return (false, msg);
+        }
+    }
+
+    public static string BuildRestartAdapterScript(string adapterName)
+    {
+        string safe = DnsService.SanitizeAdapterName(adapterName).Replace("'", "''");
+        return string.Join("; ",
+            $"$name = '{safe}'",
+            "$ok = $false",
+            "try { Restart-NetAdapter -Name $name -Confirm:$false -ErrorAction Stop; $ok = $true } catch { try { Disable-NetAdapter -Name $name -Confirm:$false -ErrorAction Stop; Start-Sleep -Milliseconds 1200; Enable-NetAdapter -Name $name -Confirm:$false -ErrorAction Stop; $ok = $true } catch {} }",
+            "if (-not $ok) { netsh interface set interface name=\"$name\" admin=disabled | Out-Null; Start-Sleep -Milliseconds 1200; netsh interface set interface name=\"$name\" admin=enabled | Out-Null }",
+            "ipconfig /flushdns | Out-Null");
+    }
+
+    public static async Task<(bool Ok, string AdapterName, string Message)> RestartPrimaryNetworkAdapterAsync(
+        string? adapterName = null,
+        Action<string, LogLevel>? log = null,
+        bool en = false,
+        CancellationToken ct = default)
+    {
+        string targetAdapter = DnsService.SanitizeAdapterName(
+            string.IsNullOrWhiteSpace(adapterName) ? DnsService.DetectPrimaryAdapterName() : adapterName);
+
+        try
+        {
+            string script = BuildRestartAdapterScript(targetAdapter);
+            string encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(script));
+            string psArgs = $"-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand {encoded}";
+
+            bool ok;
+            if (ProcessHelper.IsAdministrator())
+            {
+                CmdResult res = await ProcessHelper.RunHiddenAsync("powershell.exe", psArgs, 15000, ct: ct).ConfigureAwait(false);
+                ok = res.Ok;
+            }
+            else
+            {
+                ok = await ProcessHelper.RunElevatedAsync("powershell.exe", psArgs, 18000).ConfigureAwait(false);
+            }
+
+            if (!ok)
+            {
+                string failMsg = en
+                    ? $"Failed to restart adapter ({targetAdapter})."
+                    : $"Не удалось перезагрузить адаптер ({targetAdapter}).";
+                log?.Invoke(failMsg, LogLevel.Error);
+                return (false, targetAdapter, failMsg);
+            }
+
+            for (int i = 0; i < 12; i++)
+            {
+                ct.ThrowIfCancellationRequested();
+                bool isUp = NetworkInterface.GetAllNetworkInterfaces()
+                    .Any(n => string.Equals(n.Name, targetAdapter, StringComparison.OrdinalIgnoreCase) &&
+                              n.OperationalStatus == OperationalStatus.Up);
+                if (isUp) break;
+                await Task.Delay(350, ct).ConfigureAwait(false);
+            }
+
+            await DnsService.FlushDnsAsync().ConfigureAwait(false);
+            string okMsg = en
+                ? $"Network adapter restarted ({targetAdapter})."
+                : $"Интернет-адаптер перезагружен ({targetAdapter}).";
+            log?.Invoke(okMsg, LogLevel.Success);
+            return (true, targetAdapter, okMsg);
+        }
+        catch (Exception ex)
+        {
+            string errMsg = en
+                ? $"Adapter restart error: {ex.Message}"
+                : $"Ошибка перезагрузки адаптера: {ex.Message}";
+            log?.Invoke(errMsg, LogLevel.Warning);
+            return (false, targetAdapter, errMsg);
         }
     }
 

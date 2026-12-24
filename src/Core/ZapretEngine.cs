@@ -204,10 +204,6 @@ public sealed class ZapretEngine : IDisposable
     public static (string Options, string Profile) ResolveYoutubeWsVars(string? mode)
     {
         string normalized = (mode ?? string.Empty).Trim().ToLowerInvariant();
-        if (normalized == "disabled")
-        {
-            return (string.Empty, string.Empty);
-        }
 
         const string baseOpts = "--wf-tcp-empty=1 --ipcache-hostname=1 --lua-init=@\"%LUA%wssize-compensate.lua\" --lua-init=@\"%LUA%wssize-retry.lua\"";
         (string opts, string actions) = normalized switch
@@ -226,9 +222,6 @@ public sealed class ZapretEngine : IDisposable
         string profile = $"--name=GooglevideoWS --filter-tcp=443 --hostlist-domains=googlevideo.com --payload=all --in-range=-s1 --lua-desync=wssize_first_retry --lua-desync=wssize_compensate --in-range=x --lua-desync=wssize:wsize=1:scale=1 --payload=tls_client_hello {actions} --new";
         return (opts, profile);
     }
-
-    public List<string> BuildWinwsArgs(string strategyName, int gameFilterMode, int ipSetMode, string? youtubeWsMode = null)
-        => BuildWinwsLaunch(strategyName, gameFilterMode, ipSetMode, youtubeWsMode).Args;
 
     public (string ExePath, List<string> Args, bool IsV2) BuildWinwsLaunch(
         string strategyName,
@@ -457,9 +450,6 @@ public sealed class ZapretEngine : IDisposable
         return all;
     }
 
-    public Task<(bool HasForeign, string ForeignPath)> CheckForeignZapretAsync()
-        => Task.FromResult(CheckForeignZapret());
-
     public (bool HasForeign, string ForeignPath) CheckForeignZapret()
     {
         string ourWinwsFull = NormalizePathSafe(CliPaths.WinwsExePath);
@@ -504,7 +494,7 @@ public sealed class ZapretEngine : IDisposable
                 string normalized = NormalizePathSafe(exePath);
                 if (IsOurEnginePath(normalized)) continue;
 
-                if (svc.IsActive || File.Exists(exePath))
+                if (svc.IsActive)
                 {
                     return (true, exePath);
                 }
