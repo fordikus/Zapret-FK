@@ -4,7 +4,7 @@
 
 **Консольная утилита для Windows 10/11 на базе гибридного ядра [bol-van (`winws2`)](https://github.com/bol-van/zapret-win-bundle) и стратегий [Flowseal](https://github.com/Flowseal/zapret-discord-youtube).**
 
-Обход DPI • Гибкие фильтры для игр • Автообновление • Детектор конфликтов • Telegram MTProto WebSocket-прокси
+Обход DPI • WARP / AmneziaWG • Гибкие фильтры для игр • Живая диагностика • Telegram MTProto WebSocket-прокси • Автообновление
 
 [![Latest Release](https://img.shields.io/github/v/release/fordikus/Zapret-FK?style=flat-square&color=blue)](https://github.com/fordikus/Zapret-FK/releases)
 [![Stars](https://img.shields.io/github/stars/fordikus/Zapret-FK?style=flat-square)](https://github.com/fordikus/Zapret-FK/stargazers)
@@ -12,7 +12,8 @@
 
 <br>
 
-<img width="979" height="510" alt="Zapret-FK" src="https://github.com/user-attachments/assets/eeb54a74-01d4-426f-bbd4-2d85f4df45a2" />
+<img width="979" height="513" alt="image" src="https://github.com/user-attachments/assets/7aaa5280-1293-408c-96ec-8e2671e9f4f2" />
+
 
 </div>
 
@@ -64,8 +65,10 @@ irm https://raw.githubusercontent.com/fordikus/Zapret-FK/refs/heads/main/install
 | **Game Filter** | Включение/отключение обхода для онлайн-игр (TCP/UDP на портах выше `1023`) |
 | **IPSet Filter** | Режимы фильтрации IP-списков: `none` / `loaded` / `any` |
 | **Telegram Proxy** | Запуск и контроль встроенного локального MTProto WebSocket-прокси |
-| **DNS / Hosts** | Обновление системного файла `hosts` и редактирование пользовательских списков |
-| **Обновления** | Синхронизация ядра `bol-van` и стратегий `Flowseal` до актуальных версий |
+| **WARP / AmneziaWG** | Подключение и управление встроенным блоком **Cloudflare WARP + AmneziaWG** |
+| **Диагностика и Defender** | Живая диагностика сети/служб и быстрое добавление папки в исключения Windows Defender |
+| **DNS / Hosts** | Обновление системного файла `hosts`, редактирование пользовательских списков, **пинг DNS и авто-DoH на Windows 11** |
+| **Обновления** | Синхронизация сразу **5 модулей**: ядро `bol-van`, стратегии `Flowseal`, **TG-прокси**, **WARP / AmneziaWG** и сам **Zapret-FK** |
 
 ---
 
@@ -76,6 +79,8 @@ irm https://raw.githubusercontent.com/fordikus/Zapret-FK/refs/heads/main/install
 - **Детектор конфликтов** — автоматически находит запущенный VPN или другую копию Zapret и предлагает перехватить управление.
 - **Фоновые службы Windows** — работа в фоне через `services.msc` без открытых консольных окон.
 - **Telegram MTProto прокси** — локальный WebSocket-прокси для стабильной работы Telegram Desktop и Web.
+- **WARP / AmneziaWG** — встроенный блок для работы с **Cloudflare WARP** и **AmneziaWG**.
+- **Живая диагностика и исключения Defender** — быстрая проверка состояния обхода/сети и добавление папки в исключения Windows Defender в один клик.
 - **DNS / Hosts** — встроенное обновление `hosts`, пользовательские списки доменов и базовая настройка сетевых адаптеров.
 
 ---
