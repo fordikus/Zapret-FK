@@ -8,7 +8,7 @@ function Install-ZapretFk {
     [CmdletBinding()]
     param(
         [string]$InstallDir = '',
-        [switch]$NoShortcut,
+        [switch]$CreateShortcut,
         [switch]$NoLaunch
     )
 
@@ -104,13 +104,20 @@ function Install-ZapretFk {
         $srcBat = Get-ChildItem -Path $sourceDir -Filter '*.bat' -File -ErrorAction SilentlyContinue | Select-Object -First 1
         $baseProduct = if ($srcBat) { $srcBat.BaseName } else { 'ZapretFK' }
         $displayTitle = $baseProduct -creplace '([a-z])([A-Z])', '$1 $2'
+        $desktopDir = [Environment]::GetFolderPath('Desktop')
+        if ([string]::IsNullOrWhiteSpace($desktopDir)) {
+            $desktopDir = Join-Path $env:USERPROFILE 'Desktop'
+        }
         $targetDir = if ([string]::IsNullOrWhiteSpace($InstallDir)) {
-            Join-Path $env:LOCALAPPDATA $baseProduct
+            Join-Path $desktopDir 'Zapret-FK'
         } else {
             $InstallDir
         }
 
         Write-Host "  Target  : $targetDir" -ForegroundColor Gray
+        if ($targetDir -match '[^\x00-\x7F]') {
+            Write-Host '  [!] Non-ASCII path detected (if WinDivert fails, move folder e.g. to C:\Zapret-FK)' -ForegroundColor Yellow
+        }
         New-Item -ItemType Directory -Path $targetDir -Force | Out-Null
         $resolvedInstall = (Resolve-Path $targetDir).Path.TrimEnd('\')
 
@@ -134,7 +141,7 @@ function Install-ZapretFk {
         }
 
         Write-Host '  Installing files...' -ForegroundColor Cyan
-        $robocopyArgs = @("`"$sourceDir`"", "`"$resolvedInstall`"", '/E', '/R:3', '/W:1', '/NFL', '/NDL', '/NJH', '/NJS', '/NC', '/NS', '/NP', '/XF', '*-config.json', '*-user.txt')
+        $robocopyArgs = @("`"$sourceDir`"", "`"$resolvedInstall`"", '/E', '/R:3', '/W:1', '/NFL', '/NDL', '/NJH', '/NJS', '/NC', '/NS', '/NP', '/XF', '*-config.json', '*-user.txt', 'ZapretFK_AWG.conf', 'vpn-exclude.txt')
         $rcProc = Start-Process -FilePath 'robocopy.exe' -ArgumentList $robocopyArgs -Wait -PassThru -NoNewWindow
         if ($rcProc.ExitCode -ge 8) {
             throw "File copy failed (robocopy exit code $($rcProc.ExitCode))."
@@ -146,12 +153,11 @@ function Install-ZapretFk {
         $exePath = if ($exeItem) { $exeItem.FullName } else { $null }
         $launchTarget = if ($batItem) { $batItem.FullName } else { $exePath }
 
-        if (-not $NoShortcut -and $launchTarget -and (Test-Path $launchTarget)) {
+        if ($CreateShortcut -and $launchTarget -and (Test-Path $launchTarget)) {
             try {
-                $desktop = [Environment]::GetFolderPath('Desktop')
-                if ($desktop -and (Test-Path $desktop)) {
+                if ($desktopDir -and (Test-Path $desktopDir)) {
                     $wsh = New-Object -ComObject WScript.Shell
-                    $lnk = $wsh.CreateShortcut((Join-Path $desktop ($displayTitle + '.lnk')))
+                    $lnk = $wsh.CreateShortcut((Join-Path $desktopDir ($displayTitle + '.lnk')))
                     $lnk.TargetPath = $launchTarget
                     $lnk.WorkingDirectory = $resolvedInstall
                     if ($exePath -and (Test-Path $exePath)) {
