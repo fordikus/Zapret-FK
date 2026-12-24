@@ -66,8 +66,8 @@ irm https://raw.githubusercontent.com/fordikus/Zapret-FK/refs/heads/main/install
 | **Telegram Proxy** | Запуск и контроль встроенного локального MTProto WebSocket-прокси |
 | **WARP / AmneziaWG** | Подключение и управление встроенным блоком **Cloudflare WARP + AmneziaWG** |
 | **Диагностика и Defender** | Живая диагностика сети/служб и быстрое добавление папки в исключения Windows Defender |
-| **DNS / Hosts** | Обновление системного файла `hosts` и редактирование пользовательских списков |
-| **Обновления** | Синхронизация ядра `bol-van` и стратегий `Flowseal` до актуальных версий |
+| **DNS / Hosts** | Обновление системного файла `hosts`, редактирование пользовательских списков, **пинг DNS и авто-DoH на Windows 11** |
+| **Обновления** | Синхронизация сразу **5 модулей**: ядро `bol-van`, стратегии `Flowseal`, **TG-прокси**, **WARP / AmneziaWG** и сам **Zapret-FK** |
 
 ---
 
