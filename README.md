@@ -12,7 +12,8 @@
 
 <br>
 
-<img width="979" height="510" alt="Zapret-FK" src="https://github.com/user-attachments/assets/eeb54a74-01d4-426f-bbd4-2d85f4df45a2" />
+<img width="979" height="513" alt="image" src="https://github.com/user-attachments/assets/7aaa5280-1293-408c-96ec-8e2671e9f4f2" />
+
 
 </div>
 
